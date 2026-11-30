@@ -53,22 +53,104 @@ export async function requestLocationPermission(): Promise<boolean> {
 
 /**
  * High-accuracy Web Geolocation Resolver for Safari & Chrome:
- * - Uses 100% real device GPS/Wi-Fi positioning (no inaccurate cellular IP fallback).
- * - Queries with maximumAge: 0 to guarantee fresh coordinates (never stale).
- * - Fires both watchPosition and getCurrentPosition simultaneously to eliminate
- *   WebKit/Safari cold-start stalls on iOS.
- * - Resolves immediately when accuracy is <= 35 meters.
+ * - Direct browser geolocation via GPS and Wi-Fi positioning (no inaccurate cellular IP fallback).
+ * - Queries with maximumAge: 30000 so WebKit/CoreLocation in Safari can return an immediate
+ *   accurate fix without freezing indoors waiting for satellite radio signals.
+ * - Graceful two-tier query: attempts high-accuracy GPS first, then immediately falls back
+ *   to standard Wi-Fi triangulation if GPS satellites are shielded by indoor walls.
+ * - Handles Safari permission denials and error codes cleanly without hanging or timing out.
  */
 async function getWebCoordinates(): Promise<LocationCoordinates> {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
     throw new Error('Geolocation is not supported by your browser.');
   }
 
+  const queryPosition = (options: PositionOptions): Promise<GeolocationPosition> => {
+    return new Promise((resolve, reject) => {
+      let isDone = false;
+      const safetyTimer = setTimeout(() => {
+        if (!isDone) {
+          isDone = true;
+          reject(new Error('Geolocation query timed out.'));
+        }
+      }, (options.timeout || 8000) + 1000);
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (!isDone) {
+            isDone = true;
+            clearTimeout(safetyTimer);
+            resolve(pos);
+          }
+        },
+        (err) => {
+          if (!isDone) {
+            isDone = true;
+            clearTimeout(safetyTimer);
+            reject(err);
+          }
+        },
+        options
+      );
+    });
+  };
+
+  // Attempt 1: High Accuracy (Hardware GPS + Apple/Google Wi-Fi) with 30s cache tolerance
+  // Allowing 30s cache is crucial for Safari on iOS: it allows CoreLocation to use its
+  // recent Wi-Fi/GPS fix immediately instead of freezing indoors while waiting for satellite lock.
+  try {
+    const pos = await queryPosition({
+      enableHighAccuracy: true,
+      timeout: 8000,
+      maximumAge: 30000,
+    });
+
+    if (pos?.coords?.latitude && pos?.coords?.longitude) {
+      return {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: pos.coords.accuracy || null,
+      };
+    }
+  } catch (err: any) {
+    if (err?.code === 1) {
+      // Permission explicitly denied by user
+      throw new Error(
+        'Location access is blocked in Safari. Tap the "aA" or settings icon in the Safari address bar > Website Settings > Location > Allow, and ensure "Precise Location" is turned ON.'
+      );
+    }
+    console.warn('High-accuracy GPS fix in Safari timed out or unavailable, trying standard fix:', err);
+  }
+
+  // Attempt 2: Standard Accuracy (Wi-Fi + Cellular triangulation)
+  // Essential for indoor Safari users where physical GPS satellite signals cannot penetrate walls.
+  try {
+    const pos = await queryPosition({
+      enableHighAccuracy: false,
+      timeout: 7000,
+      maximumAge: 60000,
+    });
+
+    if (pos?.coords?.latitude && pos?.coords?.longitude) {
+      return {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: pos.coords.accuracy || null,
+      };
+    }
+  } catch (err: any) {
+    if (err?.code === 1) {
+      throw new Error(
+        'Location access is blocked in Safari. Tap the "aA" or settings icon in the Safari address bar > Website Settings > Location > Allow, and ensure "Precise Location" is turned ON.'
+      );
+    }
+    console.warn('Standard location query in Safari also failed, trying watchPosition fallback:', err);
+  }
+
+  // Attempt 3: Fast watchPosition listener as a final active listener
   return new Promise<LocationCoordinates>((resolve, reject) => {
-    let settled = false;
     let watchId: number | null = null;
-    let timeoutTimer: any = null;
-    let bestCoords: LocationCoordinates | null = null;
+    let settled = false;
 
     const cleanup = () => {
       if (watchId !== null) {
@@ -77,92 +159,58 @@ async function getWebCoordinates(): Promise<LocationCoordinates> {
         } catch { }
         watchId = null;
       }
-      if (timeoutTimer) {
-        clearTimeout(timeoutTimer);
-        timeoutTimer = null;
-      }
     };
 
-    // Overall timeout of 18 seconds gives ample time on iOS Safari even if user is indoors
-    timeoutTimer = setTimeout(() => {
-      if (settled) return;
-      if (bestCoords) {
-        settled = true;
-        cleanup();
-        resolve(bestCoords);
-      } else {
+    const timer = setTimeout(() => {
+      if (!settled) {
         settled = true;
         cleanup();
         reject(
           new Error(
-            'GPS location request timed out. Please ensure Location Services and "Precise Location" are enabled on your iPhone.'
+            'GPS location request timed out. Please ensure Location Services and Safari permissions are turned ON.'
           )
         );
       }
-    }, 18000);
+    }, 4500);
 
-    const handlePosition = (pos: GeolocationPosition) => {
-      if (settled) return;
-      if (!pos?.coords?.latitude || !pos?.coords?.longitude) return;
-
-      const acc = pos.coords.accuracy || 999;
-      const current: LocationCoordinates = {
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-        accuracy: pos.coords.accuracy || null,
-      };
-
-      if (!bestCoords || (pos.coords.accuracy && pos.coords.accuracy < (bestCoords.accuracy || 999))) {
-        bestCoords = current;
-      }
-
-      // If accuracy is tight (<= 35m), we have an exact pinpoint GPS / Wi-Fi fix. Resolve immediately!
-      if (acc <= 35) {
-        settled = true;
-        cleanup();
-        resolve(current);
-        return;
-      }
-
-      // If accuracy is acceptable (<= 80m), wait up to 1.8 seconds to see if GPS satellite lock tightens
-      if (acc <= 80) {
-        setTimeout(() => {
-          if (!settled) {
+    try {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (settled) return;
+          if (pos?.coords?.latitude && pos?.coords?.longitude) {
             settled = true;
+            clearTimeout(timer);
             cleanup();
-            resolve(bestCoords || current);
+            resolve({
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracy: pos.coords.accuracy || null,
+            });
           }
-        }, 1800);
-      }
-    };
-
-    const handleError = (err: GeolocationPositionError) => {
-      if (settled) return;
-      if (err.code === 1) {
-        // PERMISSION_DENIED: User tapped "Don't Allow" or blocked in Safari
-        settled = true;
-        cleanup();
-        reject(
-          new Error(
-            'Location access is blocked in Safari. Tap the "aA" or settings icon in the Safari address bar > Website Settings > Location > Allow, and ensure "Precise Location" is turned ON.'
-          )
-        );
-      }
-    };
-
-    const options: PositionOptions = {
-      enableHighAccuracy: true,
-      timeout: 16000,
-      maximumAge: 0, // Always fresh - never stale
-    };
-
-    try {
-      navigator.geolocation.getCurrentPosition(handlePosition, handleError, options);
-    } catch { }
-
-    try {
-      watchId = navigator.geolocation.watchPosition(handlePosition, handleError, options);
-    } catch { }
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          if (err.code === 1) {
+            reject(
+              new Error(
+                'Location access is blocked in Safari. Tap the "aA" or settings icon in the Safari address bar > Website Settings > Location > Allow.'
+              )
+            );
+          } else {
+            reject(new Error('Unable to acquire GPS coordinates. Please check your device location settings.'));
+          }
+        },
+        { enableHighAccuracy: false, timeout: 4000, maximumAge: 60000 }
+      );
+    } catch (e: any) {
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      reject(e);
+    }
   });
 }
 
@@ -457,6 +505,8 @@ export async function reverseGeocodeCoordinates(
 
   // Tier 1: OpenStreetMap Nominatim with zoom=18, extratags=1, namedetails=1
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
     const osmUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1&namedetails=1&extratags=1&email=vardhamrit.care@gmail.com`;
     const osmHeaders: Record<string, string> = {
       'Accept-Language': 'en',
@@ -467,7 +517,9 @@ export async function reverseGeocodeCoordinates(
 
     const response = await fetch(osmUrl, {
       headers: osmHeaders,
+      signal: controller.signal,
     });
+    clearTimeout(timer);
 
     if (response.ok) {
       const contentType = response.headers.get('content-type') || '';
@@ -586,27 +638,27 @@ export async function reverseGeocodeCoordinates(
           }
         }
 
-        // Check for exact plot/premise within 80 meters
-        const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 80);
-        // Enrich with nearest Indore colony/scheme if street or area is vague
-        const nearestIndore = findNearestIndoreLandmark(latitude, longitude, 3000);
-        const nearestRoad = nearestIndore?.subtitle?.split(',')[0]?.trim();
+        // Check for exact plot/premise within 100 meters
+        const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 100);
+        // Enrich with close landmark/scheme within 400 meters for landmark / reference
+        const closeLandmark = findNearestIndoreLandmark(latitude, longitude, 400);
+        const closeRoad = closeLandmark?.subtitle?.split(',')[0]?.trim();
         let colonyName = '';
-        if (nearestIndore) {
+        if (closeLandmark) {
           if (!street || street === 'Indore City' || street === 'Indore') {
-            street = nearestRoad || nearestIndore.title;
+            street = closeRoad || closeLandmark.title;
           }
-          colonyName = nearestIndore.extractedHouseNo
-            ? nearestIndore.title.replace(new RegExp(`^${nearestIndore.extractedHouseNo}\\s*,?\\s*`, 'i'), '').trim()
-            : (nearestIndore.title.includes('Square') ? '' : nearestIndore.title);
+          colonyName = closeLandmark.extractedHouseNo
+            ? closeLandmark.title.replace(new RegExp(`^${closeLandmark.extractedHouseNo}\\s*,?\\s*`, 'i'), '').trim()
+            : (closeLandmark.title.includes('Square') ? '' : closeLandmark.title);
           if (colonyName && !areaParts.includes(colonyName)) {
             areaParts.unshift(colonyName);
           }
-          if (!pincode && nearestIndore.pincode) {
-            pincode = nearestIndore.pincode;
+          if (!pincode && closeLandmark.pincode) {
+            pincode = closeLandmark.pincode;
           }
-          if (!detectedLandmark && nearestIndore.title !== street) {
-            detectedLandmark = `Near ${nearestIndore.title}`;
+          if (!detectedLandmark && closeLandmark.title !== street) {
+            detectedLandmark = `Near ${closeLandmark.title}`;
           }
         }
 
@@ -627,8 +679,6 @@ export async function reverseGeocodeCoordinates(
             flatHouse = `House No. ${exactHouse}`;
           } else if (exactPremisePoi) {
             flatHouse = getExactPoiPremise(exactPremisePoi);
-          } else if (nearestIndore) {
-            flatHouse = getExactPoiPremise(nearestIndore);
           } else if (colonyName) {
             flatHouse = `Plot / Building, ${colonyName}`;
           } else if (street) {
@@ -636,7 +686,7 @@ export async function reverseGeocodeCoordinates(
           } else if (uniqueArea[0]) {
             flatHouse = `Plot / Building, ${uniqueArea[0]}`;
           } else {
-            flatHouse = 'Plot / Building, Indore';
+            flatHouse = `Plot / Building, ${city}`;
           }
         }
 
@@ -653,8 +703,8 @@ export async function reverseGeocodeCoordinates(
 
         return {
           houseNumber: exactHouse || flatHouse,
-          building: exactBuilding || (nearestIndore?.title || undefined),
-          street: street || (nearestRoad || nearestIndore?.title || undefined),
+          building: exactBuilding || (exactPremisePoi?.title || undefined),
+          street: street || (closeRoad || closeLandmark?.title || undefined),
           area: uniqueArea.join(', ') || undefined,
           line1: flatHouse,
           line2: streetArea,
@@ -677,8 +727,11 @@ export async function reverseGeocodeCoordinates(
 
   // Tier 2: Photon Komoot API (Free OSM-powered)
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
     const photonUrl = `https://photon.komoot.io/reverse?lat=${latitude}&lon=${longitude}`;
-    const pResponse = await fetch(photonUrl);
+    const pResponse = await fetch(photonUrl, { signal: controller.signal });
+    clearTimeout(timer);
     if (pResponse.ok) {
       const pData = await pResponse.json();
       const prop = pData?.features?.[0]?.properties || {};
@@ -701,13 +754,14 @@ export async function reverseGeocodeCoordinates(
       let pincode = String(prop.postcode || '').replace(/[^0-9]/g, '');
       const country = prop.country || 'India';
 
-      const nearestIndore = findNearestIndoreLandmark(latitude, longitude, 3000);
-      const nearestRoad = nearestIndore?.subtitle?.split(',')[0]?.trim();
-      if (nearestIndore) {
-        if (!street) street = nearestRoad || nearestIndore.title;
-        if (!pincode && nearestIndore.pincode) pincode = nearestIndore.pincode;
-        if (!detectedLandmark && nearestIndore.title !== street) {
-          detectedLandmark = `Near ${nearestIndore.title}`;
+      const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 100);
+      const closeLandmark = findNearestIndoreLandmark(latitude, longitude, 400);
+      const closeRoad = closeLandmark?.subtitle?.split(',')[0]?.trim();
+      if (closeLandmark) {
+        if (!street) street = closeRoad || closeLandmark.title;
+        if (!pincode && closeLandmark.pincode) pincode = closeLandmark.pincode;
+        if (!detectedLandmark && closeLandmark.title !== street) {
+          detectedLandmark = `Near ${closeLandmark.title}`;
         }
       }
 
@@ -717,9 +771,9 @@ export async function reverseGeocodeCoordinates(
 
       if (!flatHouse) {
         flatHouse =
-          getExactPoiPremise(nearestIndore) ||
+          (exactPremisePoi ? getExactPoiPremise(exactPremisePoi) : '') ||
           residentialBuilding ||
-          (area ? `Plot / Building, ${area}` : `Building, ${street || 'Indore'}`);
+          (street ? `Building, ${street}` : (area ? `Plot / Building, ${area}` : `Building, ${city}`));
       }
       let streetAreaParts = [street, area].filter(Boolean);
       if (flatHouse) {
@@ -729,9 +783,9 @@ export async function reverseGeocodeCoordinates(
       const streetArea = streetAreaParts.join(', ') || area || street || city;
 
       return {
-        houseNumber: (houseNumber ? `House No. ${houseNumber}` : '') || nearestIndore?.extractedHouseNo || flatHouse,
-        building: residentialBuilding || nearestIndore?.title || undefined,
-        street: street || (nearestRoad || nearestIndore?.title || undefined),
+        houseNumber: (houseNumber ? `House No. ${houseNumber}` : '') || exactPremisePoi?.extractedHouseNo || flatHouse,
+        building: residentialBuilding || exactPremisePoi?.title || undefined,
+        street: street || (closeRoad || closeLandmark?.title || undefined),
         area: area || undefined,
         line1: flatHouse,
         line2: streetArea,
@@ -772,13 +826,14 @@ export async function reverseGeocodeCoordinates(
       let pincode = item.postalCode ? item.postalCode.replace(/[^0-9]/g, '') : '';
       const country = item.country || 'India';
 
-      const nearestIndore = findNearestIndoreLandmark(latitude, longitude, 3000);
-      const nearestRoad = nearestIndore?.subtitle?.split(',')[0]?.trim();
-      if (nearestIndore) {
-        if (!street) street = nearestRoad || nearestIndore.title;
-        if (!pincode && nearestIndore.pincode) pincode = nearestIndore.pincode;
-        if (!detectedLandmark && nearestIndore.title !== street) {
-          detectedLandmark = `Near ${nearestIndore.title}`;
+      const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 100);
+      const closeLandmark = findNearestIndoreLandmark(latitude, longitude, 400);
+      const closeRoad = closeLandmark?.subtitle?.split(',')[0]?.trim();
+      if (closeLandmark) {
+        if (!street) street = closeRoad || closeLandmark.title;
+        if (!pincode && closeLandmark.pincode) pincode = closeLandmark.pincode;
+        if (!detectedLandmark && closeLandmark.title !== street) {
+          detectedLandmark = `Near ${closeLandmark.title}`;
         }
       }
 
@@ -790,9 +845,9 @@ export async function reverseGeocodeCoordinates(
 
       if (!flatHouse) {
         flatHouse =
-          getExactPoiPremise(nearestIndore) ||
+          (exactPremisePoi ? getExactPoiPremise(exactPremisePoi) : '') ||
           residentialBuilding ||
-          (uniqueArea[0] ? `Plot / Building, ${uniqueArea[0]}` : `Building, ${street || 'Indore'}`);
+          (street ? `Building, ${street}` : (uniqueArea[0] ? `Plot / Building, ${uniqueArea[0]}` : `Building, ${city}`));
       }
 
       let streetAreaParts = [street, ...uniqueArea].filter(Boolean);
@@ -800,16 +855,16 @@ export async function reverseGeocodeCoordinates(
         const flatLower = flatHouse.toLowerCase();
         streetAreaParts = streetAreaParts.filter((p) => typeof p === 'string' && !flatLower.includes(p.toLowerCase()));
       }
-      const streetArea = streetAreaParts.length > 0 ? streetAreaParts.join(', ') : (nearestIndore?.title || city);
+      const streetArea = streetAreaParts.length > 0 ? streetAreaParts.join(', ') : (closeLandmark?.title || city);
 
       const formatted = [flatHouse, streetArea, city, state, pincode, country]
         .filter(Boolean)
         .join(', ');
 
       return {
-        houseNumber: (houseNumber ? `House No. ${houseNumber}` : '') || nearestIndore?.extractedHouseNo || flatHouse,
-        building: residentialBuilding || nearestIndore?.title || undefined,
-        street: street || (nearestRoad || nearestIndore?.title || undefined),
+        houseNumber: (houseNumber ? `House No. ${houseNumber}` : '') || exactPremisePoi?.extractedHouseNo || flatHouse,
+        building: residentialBuilding || exactPremisePoi?.title || undefined,
+        street: street || (closeRoad || closeLandmark?.title || undefined),
         area: uniqueArea.join(', ') || undefined,
         line1: flatHouse,
         line2: streetArea,
@@ -831,8 +886,11 @@ export async function reverseGeocodeCoordinates(
 
   // Tier 4: BigDataCloud Free Client-Side Reverse Geocoding
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
     const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`;
-    const response = await fetch(bdcUrl);
+    const response = await fetch(bdcUrl, { signal: controller.signal });
+    clearTimeout(timer);
     if (response.ok) {
       const bdcData = await response.json();
       const locality = (bdcData.locality || '').replace(/Indore City/i, '').trim();
@@ -841,34 +899,34 @@ export async function reverseGeocodeCoordinates(
       const pincode = (bdcData.postcode || '').replace(/[^0-9]/g, '');
       const country = bdcData.countryName || 'India';
 
-      const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 80);
-      const nearestIndore = findNearestIndoreLandmark(latitude, longitude, 3000);
-      const nearestRoad = nearestIndore?.subtitle?.split(',')[0]?.trim();
-      const streetName = nearestRoad || nearestIndore?.title || (locality || 'MR-10 Road');
+      const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 100);
+      const closeLandmark = findNearestIndoreLandmark(latitude, longitude, 400);
+      const closeRoad = closeLandmark?.subtitle?.split(',')[0]?.trim();
+      const streetName = closeRoad || closeLandmark?.title || (locality || 'MR-10 Road');
       const premiseColony = exactPremisePoi
         ? getExactPoiPremise(exactPremisePoi)
-        : (nearestIndore ? getExactPoiPremise(nearestIndore) : (locality ? `Plot / Building, ${locality}` : 'Plot / Building, Indore'));
+        : (streetName ? `Building, ${streetName}` : (locality ? `Plot / Building, ${locality}` : 'Plot / Building, Indore'));
       const flatHouse = premiseColony;
-      const streetArea = nearestIndore && !flatHouse.toLowerCase().includes(nearestIndore.title.toLowerCase())
-        ? `${nearestIndore.title}, ${streetName}`
+      const streetArea = closeLandmark && !flatHouse.toLowerCase().includes(closeLandmark.title.toLowerCase())
+        ? `${closeLandmark.title}, ${streetName}`
         : `${streetName}, ${locality || 'Indore'}`;
 
       return {
         houseNumber: exactPremisePoi?.extractedHouseNo || flatHouse,
-        building: exactPremisePoi ? exactPremisePoi.title : (nearestIndore ? nearestIndore.title : undefined),
+        building: exactPremisePoi ? exactPremisePoi.title : (closeLandmark ? closeLandmark.title : undefined),
         street: streetName,
-        area: nearestIndore ? nearestIndore.title : (locality || undefined),
+        area: closeLandmark ? closeLandmark.title : (locality || undefined),
         line1: flatHouse,
         line2: streetArea,
         city,
         state,
-        pincode: pincode || (nearestIndore?.pincode) || '452010',
+        pincode: pincode || (closeLandmark?.pincode) || '452010',
         country,
         formattedAddress: [flatHouse, streetArea, city, state, pincode, country].filter(Boolean).join(', '),
         latitude,
         longitude,
         accuracy,
-        landmark: nearestIndore ? `Near ${nearestIndore.title}` : undefined,
+        landmark: closeLandmark ? `Near ${closeLandmark.title}` : undefined,
         confidence: exactPremisePoi ? 'EXACT_PREMISE' : 'STREET_LEVEL',
       };
     }
@@ -877,16 +935,16 @@ export async function reverseGeocodeCoordinates(
   }
 
   // Ultimate fallback
-  const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 80);
-  const nearestIndore = findNearestIndoreLandmark(latitude, longitude, 3000);
+  const exactPremisePoi = findNearestIndoreLandmark(latitude, longitude, 100);
+  const closeLandmark = findNearestIndoreLandmark(latitude, longitude, 400);
   const fallbackColony = exactPremisePoi
     ? getExactPoiPremise(exactPremisePoi)
-    : (nearestIndore ? getExactPoiPremise(nearestIndore) : 'Plot / Building, Sukhlia');
-  const nearestRoad = nearestIndore?.subtitle?.split(',')[0]?.trim() || 'MR-10 Road';
-  const fallbackArea = nearestIndore?.subtitle?.split(',')[1]?.trim() || (nearestIndore?.title || 'Sukhlia');
+    : (closeLandmark ? getExactPoiPremise(closeLandmark) : 'Plot / Building, Sukhlia');
+  const nearestRoad = closeLandmark?.subtitle?.split(',')[0]?.trim() || 'MR-10 Road';
+  const fallbackArea = closeLandmark?.subtitle?.split(',')[1]?.trim() || (closeLandmark?.title || 'Sukhlia');
   const flatHouse = fallbackColony;
-  const streetArea = nearestIndore && !flatHouse.toLowerCase().includes(nearestIndore.title.toLowerCase())
-    ? `${nearestIndore.title}, ${nearestRoad}`
+  const streetArea = closeLandmark && !flatHouse.toLowerCase().includes(closeLandmark.title.toLowerCase())
+    ? `${closeLandmark.title}, ${nearestRoad}`
     : `${nearestRoad}, ${fallbackArea}`;
   return {
     houseNumber: exactPremisePoi?.extractedHouseNo || flatHouse,
@@ -897,13 +955,13 @@ export async function reverseGeocodeCoordinates(
     line2: streetArea,
     city: 'Indore',
     state: 'Madhya Pradesh',
-    pincode: nearestIndore?.pincode || '452010',
+    pincode: closeLandmark?.pincode || '452010',
     country: 'India',
-    formattedAddress: `${flatHouse}, ${streetArea}, Indore, Madhya Pradesh - ${nearestIndore?.pincode || '452010'}`,
+    formattedAddress: `${flatHouse}, ${streetArea}, Indore, Madhya Pradesh - ${closeLandmark?.pincode || '452010'}`,
     latitude,
     longitude,
     accuracy: null,
-    landmark: nearestIndore ? `Near ${nearestIndore.title}` : undefined,
+    landmark: closeLandmark ? `Near ${closeLandmark.title}` : undefined,
     confidence: exactPremisePoi ? 'EXACT_PREMISE' : 'LOCALITY',
   };
 }
@@ -951,7 +1009,7 @@ export async function fetchCurrentLocationAddress(options?: {
 export function enrichAddressCoordinates(addr: Address): Address {
   if (!addr.latitude || !addr.longitude) return addr;
 
-  const nearest = findNearestIndoreLandmark(addr.latitude, addr.longitude, 3000);
+  const nearest = findNearestIndoreLandmark(addr.latitude, addr.longitude, 200);
   if (!nearest) return addr;
 
   const road = nearest.subtitle?.split(',')[0]?.trim() || nearest.title;
@@ -1027,7 +1085,7 @@ export function formatHeaderAddress(addr: Address | null | undefined): string {
     cleanLine1.toLowerCase().includes('building / plot');
 
   if (isVague && addr.latitude && addr.longitude) {
-    const nearest = findNearestIndoreLandmark(addr.latitude, addr.longitude, 3000);
+    const nearest = findNearestIndoreLandmark(addr.latitude, addr.longitude, 350);
     if (nearest) {
       const road = nearest.subtitle?.split(',')[0]?.trim() || '';
       const exactPremise = getExactPoiPremise(nearest);
