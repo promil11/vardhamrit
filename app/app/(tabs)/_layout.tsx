@@ -27,12 +27,45 @@ export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const { isTablet } = useResponsive();
 
-  // On devices with home indicators (e.g. newer iPhones), insets.bottom is ~34px.
-  // On mobile web and Android, ensure a generous bottom inset and tab height so descenders ("g", "y", "p") are never clipped.
-  const bottomInset = isTablet ? 14 : Math.max(insets.bottom, Platform.OS === 'ios' ? 24 : 10);
-  const tabHeight = isTablet ? 84 : (68 + bottomInset);
-  const tabPaddingBottom = bottomInset;
-  const tabPaddingTop = isTablet ? 6 : 4;
+  const isWeb = Platform.OS === 'web';
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    ((window.navigator as any)?.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
+
+  // In mobile browsers (e.g. Safari on iOS), the browser chrome/bottom address bar already sits
+  // above the physical home indicator. Adding extra bottom inset forces the tab bar to float too high.
+  // Standard mobile web browser tab bars should have a compact 58px height and 4px padding.
+  let bottomInset = 0;
+  let tabHeight = 58;
+  let tabPaddingBottom = 4;
+  let tabPaddingTop = 4;
+
+  if (isTablet) {
+    bottomInset = 6;
+    tabHeight = 66;
+    tabPaddingBottom = 6;
+    tabPaddingTop = 6;
+  } else if (isWeb) {
+    if (isStandalone) {
+      bottomInset = insets.bottom > 0 ? insets.bottom : 20;
+      tabHeight = 54 + bottomInset;
+      tabPaddingBottom = bottomInset;
+    } else {
+      // Standard mobile Safari / Chrome browser view
+      bottomInset = 4;
+      tabHeight = 58;
+      tabPaddingBottom = 4;
+      tabPaddingTop = 4;
+    }
+  } else {
+    // Native iOS / Android apps
+    bottomInset = insets.bottom > 0 ? insets.bottom : (Platform.OS === 'ios' ? 20 : 6);
+    tabHeight = 52 + bottomInset;
+    tabPaddingBottom = bottomInset;
+    tabPaddingTop = 4;
+  }
+
   const iconSize = isTablet ? 24 : 20;
 
   return (
@@ -44,7 +77,7 @@ export default function TabLayout() {
         tabBarItemStyle: {
           justifyContent: 'center',
           alignItems: 'center',
-          paddingVertical: 2,
+          paddingVertical: 1,
         },
         tabBarStyle: {
           backgroundColor: theme.colors.surface,
@@ -183,9 +216,9 @@ const styles = StyleSheet.create({
     fontWeight: theme.typography.weights.extraBold,
     letterSpacing: 0.15,
     textAlign: 'center',
-    lineHeight: 16,
+    lineHeight: 14,
     includeFontPadding: false,
-    paddingBottom: 3,
+    paddingBottom: 0,
     marginTop: 2,
   },
   tabLabelTablet: {

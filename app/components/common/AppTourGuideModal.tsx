@@ -35,43 +35,43 @@ export const AppTourGuideModal: React.FC<AppTourGuideModalProps> = ({
   const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = useWindowDimensions();
 
   const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
+  const [navigatingNext, setNavigatingNext] = useState(false);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const bounceAnim = useRef(new Animated.Value(0)).current;
+  const pulseLoopRef = useRef<Animated.CompositeAnimation | null>(null);
 
   const currentStep = TOUR_STEPS[currentStepIndex];
 
-  // Dynamic measurement & scroll into view on step change
-  useEffect(() => {
-    if (!isActive || !currentStep || currentStep.screen !== currentScreen) {
-      return;
+  const startGlowPulse = () => {
+    if (pulseLoopRef.current) {
+      pulseLoopRef.current.stop();
     }
+    pulseAnim.setValue(1);
+    pulseLoopRef.current = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1.04,
+          duration: 750,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 750,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ])
+    );
+    pulseLoopRef.current.start();
+  };
 
-    let isMounted = true;
-
-    const measure = async () => {
-      const rect = await measureTargetAsync(currentStep.id, SCREEN_WIDTH, SCREEN_HEIGHT);
-      if (isMounted) {
-        setTargetRect(rect);
-        animateIn();
-      }
-
-      // Re-verify coordinate after smooth scrolling or dynamic fonts settle
-      setTimeout(async () => {
-        if (!isMounted) return;
-        const settledRect = await measureTargetAsync(currentStep.id, SCREEN_WIDTH, SCREEN_HEIGHT);
-        setTargetRect(settledRect);
-      }, 260);
-    };
-
-    measure();
-    startGlowPulse();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [isActive, currentStepIndex, currentScreen, SCREEN_WIDTH, SCREEN_HEIGHT]);
+  const stopGlowPulse = () => {
+    if (pulseLoopRef.current) {
+      pulseLoopRef.current.stop();
+      pulseLoopRef.current = null;
+    }
+  };
 
   const animateIn = () => {
     fadeAnim.setValue(0);
@@ -79,34 +79,58 @@ export const AppTourGuideModal: React.FC<AppTourGuideModalProps> = ({
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 240,
-        useNativeDriver: true,
+        duration: 220,
+        useNativeDriver: Platform.OS !== 'web',
       }),
       Animated.spring(bounceAnim, {
         toValue: 0,
         friction: 8,
         tension: 55,
-        useNativeDriver: true,
+        useNativeDriver: Platform.OS !== 'web',
       }),
     ]).start();
   };
 
-  const startGlowPulse = () => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.04,
-          duration: 750,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 750,
-          useNativeDriver: true,
-        }),
-      ])
-    ).start();
-  };
+  // Dynamic measurement & scroll into view on step change
+  useEffect(() => {
+    if (!isActive || !currentStep || currentStep.screen !== currentScreen) {
+      stopGlowPulse();
+      return;
+    }
+
+    let isMounted = true;
+
+    const measure = async () => {
+      try {
+        const rect = await measureTargetAsync(currentStep.id, SCREEN_WIDTH, SCREEN_HEIGHT);
+        if (isMounted) {
+          setTargetRect(rect);
+          animateIn();
+        }
+      } catch (e) {
+        if (isMounted) {
+          animateIn();
+        }
+      }
+
+      // Re-verify coordinate after dynamic layout settles
+      setTimeout(async () => {
+        if (!isMounted) return;
+        try {
+          const settledRect = await measureTargetAsync(currentStep.id, SCREEN_WIDTH, SCREEN_HEIGHT);
+          setTargetRect(settledRect);
+        } catch { }
+      }, 150);
+    };
+
+    measure();
+    startGlowPulse();
+
+    return () => {
+      isMounted = false;
+      stopGlowPulse();
+    };
+  }, [isActive, currentStepIndex, currentScreen, SCREEN_WIDTH, SCREEN_HEIGHT]);
 
   // Only render when the tour is active and matches current screen
   if (!isActive || !currentStep || currentStep.screen !== currentScreen) {
@@ -115,7 +139,8 @@ export const AppTourGuideModal: React.FC<AppTourGuideModalProps> = ({
 
   const isLast = currentStepIndex === TOUR_STEPS.length - 1;
 
-  const handleNextPress = () => {
+  const handleNextPress = async () => {
+    if (navigatingNext) return;
     if (Platform.OS !== 'web') {
       try {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -123,7 +148,12 @@ export const AppTourGuideModal: React.FC<AppTourGuideModalProps> = ({
     }
 
     if (!isLast) {
-      nextStep(router);
+      setNavigatingNext(true);
+      try {
+        await nextStep(router);
+      } finally {
+        setNavigatingNext(false);
+      }
     } else {
       handleClosePress();
     }

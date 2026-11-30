@@ -55,29 +55,7 @@ export const TOUR_STEPS: SpotlightStepConfig[] = [
     message: 'Bookmark your favorite blends to easily re-order your daily tea anytime with a single tap.',
     ctaText: 'Next',
   },
-  // 4. Chai ASMR & Mini Garden Reels (Home)
-  {
-    id: 'reels_asmr',
-    screen: 'home',
-    borderRadius: 16,
-    badge: 'EXPERIENCE SOUND',
-    greeting: 'Chai ASMR & Stories 📹',
-    title: '10s Micro-Videos with Audio',
-    message: 'Watch authentic micro-stories: rolling boiling spices, velvety milk swirls, and misty Assam harvests.',
-    ctaText: 'Next',
-  },
-  // 5. Fresh Harvest & 1kg Saver Packs (Home)
-  {
-    id: 'fresh_packs',
-    screen: 'home',
-    borderRadius: 18,
-    badge: 'DIRECT VALUE',
-    greeting: 'Farm Freshness 🍃',
-    title: '1kg Saver Packs & Fresh Stock',
-    message: 'Explore fresh harvest teas packed within 48 hours of pluck, available in trial pouches or family saver packs.',
-    ctaText: 'Next',
-  },
-  // 6. Orders (Bottom Tab)
+  // 4. Orders (Bottom Tab)
   {
     id: 'orders_tab',
     screen: 'home',
@@ -88,7 +66,7 @@ export const TOUR_STEPS: SpotlightStepConfig[] = [
     message: 'View live courier dispatch, track 48hr delivery, and re-order previous estate packs directly from this tab.',
     ctaText: 'Next: Profile Perks →',
   },
-  // 7. My Scratch Cards & Rewards (Profile Screen)
+  // 5. My Scratch Cards & Rewards (Profile Screen)
   {
     id: 'scratch_cards_rewards',
     screen: 'profile',
@@ -99,7 +77,7 @@ export const TOUR_STEPS: SpotlightStepConfig[] = [
     message: 'Scratch mystery cards on orders to win cashback coins, and redeem your 25 Welcome Coins right here in your Profile!',
     ctaText: 'Next',
   },
-  // 8. Restock & Stock Alert (Profile Screen)
+  // 6. Restock & Stock Alert (Profile Screen)
   {
     id: 'stock_alerts',
     screen: 'profile',
@@ -138,16 +116,24 @@ export const measureTargetAsync = async (
   if (Platform.OS === 'web' && typeof document !== 'undefined') {
     const el = document.getElementById(`tour-target-${stepId}`) || targetRefs[stepId];
     if (el && typeof el.getBoundingClientRect === 'function') {
-      // Auto-scroll target into view if it might be outside or clipped by scroll
-      if (['reels_asmr', 'fresh_packs', 'scratch_cards_rewards', 'stock_alerts'].includes(stepId)) {
+      // Auto-scroll target into view instantly (never use smooth scrolling here as it causes mid-scroll measurement glitches)
+      if (['scratch_cards_rewards', 'stock_alerts'].includes(stepId)) {
         try {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          await new Promise((resolve) => setTimeout(resolve, 200));
+          el.scrollIntoView({ behavior: 'auto', block: 'center' });
+          await new Promise((resolve) => setTimeout(resolve, 60));
         } catch { }
       }
 
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
+        if (stepId === 'orders_tab') {
+          return {
+            x: Math.max(0, Math.round(rect.left - 16)),
+            y: Math.max(0, Math.round(rect.top - 6)),
+            width: Math.round(rect.width + 32),
+            height: Math.round(rect.height + 26),
+          };
+        }
         return {
           x: Math.round(rect.left),
           y: Math.round(rect.top),
@@ -181,7 +167,7 @@ export const measureTargetAsync = async (
   // 3. Precise Fallback Geometry for all screen sizes
   if (stepId === 'orders_tab') {
     const tabWidth = screenWidth / 4;
-    const tabHeight = 64;
+    const tabHeight = 58;
     return {
       x: Math.round(tabWidth * 2),
       y: Math.round(screenHeight - tabHeight),
@@ -217,24 +203,6 @@ export const measureTargetAsync = async (
     };
   }
 
-  if (stepId === 'reels_asmr') {
-    return {
-      x: 14,
-      y: 360,
-      width: Math.max(280, screenWidth - 28),
-      height: 125,
-    };
-  }
-
-  if (stepId === 'fresh_packs') {
-    return {
-      x: 14,
-      y: 520,
-      width: Math.max(280, screenWidth - 28),
-      height: 200,
-    };
-  }
-
   if (stepId === 'scratch_cards_rewards') {
     return {
       x: 14,
@@ -265,7 +233,7 @@ interface TourState {
   isActive: boolean;
   currentStepIndex: number;
   startTour: () => void;
-  nextStep: (router: any) => void;
+  nextStep: (router: any) => Promise<void>;
   dismissTour: (completeTourApi: () => Promise<void>, router?: any) => Promise<void>;
 }
 
@@ -277,7 +245,7 @@ export const useTourStore = create<TourState>((set, get) => ({
     set({ isActive: true, currentStepIndex: 0 });
   },
 
-  nextStep: (router: any) => {
+  nextStep: async (router: any) => {
     const { currentStepIndex } = get();
     const nextIndex = currentStepIndex + 1;
 
@@ -287,9 +255,13 @@ export const useTourStore = create<TourState>((set, get) => ({
 
       // If moving from home screen to profile screen
       if (currentStepConfig.screen === 'home' && nextStepConfig.screen === 'profile') {
-        if (router?.push) {
+        if (router?.navigate) {
+          router.navigate('/(tabs)/profile');
+        } else if (router?.push) {
           router.push('/(tabs)/profile');
         }
+        // Small delay to allow Profile screen to mount and layout views before spotlight attaches
+        await new Promise((resolve) => setTimeout(resolve, 280));
       }
 
       set({ currentStepIndex: nextIndex });
