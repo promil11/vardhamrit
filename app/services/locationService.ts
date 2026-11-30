@@ -52,222 +52,118 @@ export async function requestLocationPermission(): Promise<boolean> {
 }
 
 /**
- * Safe fetch with abort timeout for all web browsers and Safari versions
- */
-async function fetchWithTimeout(url: string, timeoutMs: number = 4000): Promise<Response> {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(id);
-    return res;
-  } catch (e) {
-    clearTimeout(id);
-    throw e;
-  }
-}
-
-/**
- * Fallback IP-based coordinate resolver if browser GPS is unavailable,
- * times out indoors, or permission is restricted in Safari.
- */
-async function getIpBasedCoordinates(): Promise<LocationCoordinates | null> {
-  if (Platform.OS !== 'web') return null;
-
-  const endpoints = [
-    async () => {
-      const res = await fetchWithTimeout('https://api.bigdatacloud.net/data/reverse-geocode-client', 3500);
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (data.latitude && data.longitude) {
-        return {
-          latitude: Number(data.latitude),
-          longitude: Number(data.longitude),
-          accuracy: 5000,
-        };
-      }
-      return null;
-    },
-    async () => {
-      const res = await fetchWithTimeout('https://ipapi.co/json/', 3500);
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (data.latitude && data.longitude) {
-        return {
-          latitude: Number(data.latitude),
-          longitude: Number(data.longitude),
-          accuracy: 5000,
-        };
-      }
-      return null;
-    },
-    async () => {
-      const res = await fetchWithTimeout('https://freeipapi.com/api/json', 3500);
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (data.latitude && data.longitude) {
-        return {
-          latitude: Number(data.latitude),
-          longitude: Number(data.longitude),
-          accuracy: 5000,
-        };
-      }
-      return null;
-    },
-  ];
-
-  for (const getCoords of endpoints) {
-    try {
-      const coords = await getCoords();
-      if (coords && coords.latitude && coords.longitude) {
-        return coords;
-      }
-    } catch { }
-  }
-
-  return null;
-}
-
-/**
- * Robust Safari & Web Geolocation Resolver:
- * Resolves WebKit/Safari cold-start GPS timeout, indoors satellite delays,
- * and permission prompt race conditions.
+ * High-accuracy Web Geolocation Resolver for Safari & Chrome:
+ * - Uses 100% real device GPS/Wi-Fi positioning (no inaccurate cellular IP fallback).
+ * - Queries with maximumAge: 0 to guarantee fresh coordinates (never stale).
+ * - Fires both watchPosition and getCurrentPosition simultaneously to eliminate
+ *   WebKit/Safari cold-start stalls on iOS.
+ * - Resolves immediately when accuracy is <= 35 meters.
  */
 async function getWebCoordinates(): Promise<LocationCoordinates> {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
-    const ipCoords = await getIpBasedCoordinates();
-    if (ipCoords) return ipCoords;
     throw new Error('Geolocation is not supported by your browser.');
   }
 
-  const tryPosition = (options: PositionOptions): Promise<LocationCoordinates> => {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let watchId: number | null = null;
-      let safetyTimer: any = null;
+  return new Promise<LocationCoordinates>((resolve, reject) => {
+    let settled = false;
+    let watchId: number | null = null;
+    let timeoutTimer: any = null;
+    let bestCoords: LocationCoordinates | null = null;
 
-      const cleanup = () => {
-        if (watchId !== null) {
-          try {
-            navigator.geolocation.clearWatch(watchId);
-          } catch { }
-          watchId = null;
-        }
-        if (safetyTimer) {
-          clearTimeout(safetyTimer);
-          safetyTimer = null;
-        }
-      };
-
-      const handleSuccess = (pos: GeolocationPosition) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-        });
-      };
-
-      const handleError = (err: GeolocationPositionError) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      };
-
-      // Set timeout slightly higher than browser timeout so promise always settles
-      const maxWait = (options.timeout || 15000) + 1200;
-      safetyTimer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          reject(new Error('Location request timed out.'));
-        }
-      }, maxWait);
-
-      try {
-        navigator.geolocation.getCurrentPosition(
-          handleSuccess,
-          (err) => {
-            // If user explicitly denied, don't stall
-            if (err.code === 1) {
-              handleError(err);
-              return;
-            }
-
-            // In Safari, getCurrentPosition sometimes stalls while watchPosition wakes CoreLocation
-            try {
-              watchId = navigator.geolocation.watchPosition(
-                handleSuccess,
-                handleError,
-                { ...options, timeout: 10000 }
-              );
-            } catch {
-              handleError(err);
-            }
-          },
-          options
-        );
-      } catch (callErr: any) {
-        cleanup();
-        reject(callErr);
+    const cleanup = () => {
+      if (watchId !== null) {
+        try {
+          navigator.geolocation.clearWatch(watchId);
+        } catch { }
+        watchId = null;
       }
-    });
-  };
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+    };
 
-  // Attempt 1: Accurate fix with reasonable 60s cache allowance and 15s timeout
-  try {
-    return await tryPosition({
+    // Overall timeout of 18 seconds gives ample time on iOS Safari even if user is indoors
+    timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      if (bestCoords) {
+        settled = true;
+        cleanup();
+        resolve(bestCoords);
+      } else {
+        settled = true;
+        cleanup();
+        reject(
+          new Error(
+            'GPS location request timed out. Please ensure Location Services and "Precise Location" are enabled on your iPhone.'
+          )
+        );
+      }
+    }, 18000);
+
+    const handlePosition = (pos: GeolocationPosition) => {
+      if (settled) return;
+      if (!pos?.coords?.latitude || !pos?.coords?.longitude) return;
+
+      const acc = pos.coords.accuracy || 999;
+      const current: LocationCoordinates = {
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: pos.coords.accuracy || null,
+      };
+
+      if (!bestCoords || (pos.coords.accuracy && pos.coords.accuracy < (bestCoords.accuracy || 999))) {
+        bestCoords = current;
+      }
+
+      // If accuracy is tight (<= 35m), we have an exact pinpoint GPS / Wi-Fi fix. Resolve immediately!
+      if (acc <= 35) {
+        settled = true;
+        cleanup();
+        resolve(current);
+        return;
+      }
+
+      // If accuracy is acceptable (<= 80m), wait up to 1.8 seconds to see if GPS satellite lock tightens
+      if (acc <= 80) {
+        setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            resolve(bestCoords || current);
+          }
+        }, 1800);
+      }
+    };
+
+    const handleError = (err: GeolocationPositionError) => {
+      if (settled) return;
+      if (err.code === 1) {
+        // PERMISSION_DENIED: User tapped "Don't Allow" or blocked in Safari
+        settled = true;
+        cleanup();
+        reject(
+          new Error(
+            'Location access is blocked in Safari. Tap the "aA" or settings icon in the Safari address bar > Website Settings > Location > Allow, and ensure "Precise Location" is turned ON.'
+          )
+        );
+      }
+    };
+
+    const options: PositionOptions = {
       enableHighAccuracy: true,
-      timeout: 15000,
-      maximumAge: 60000,
-    });
-  } catch (err: any) {
-    if (err?.code === 1) {
-      // Permission denied in Safari: try IP fallback first so user isn't stranded
-      const ipCoords = await getIpBasedCoordinates();
-      if (ipCoords) return ipCoords;
+      timeout: 16000,
+      maximumAge: 0, // Always fresh - never stale
+    };
 
-      throw new Error(
-        'Location access is blocked in Safari. Tap the "aA" or settings icon in the Safari address bar > Website Settings > Location > Allow, then tap Auto-Detect again.'
-      );
-    }
-
-    console.warn('High-accuracy GPS fix timed out in Safari/Web, falling back to network positioning:', err);
-
-    // Attempt 2: Standard accuracy (Cell/Wi-Fi triangulation, works reliably indoors and on battery saver)
     try {
-      return await tryPosition({
-        enableHighAccuracy: false,
-        timeout: 15000,
-        maximumAge: 300000,
-      });
-    } catch (fallbackErr: any) {
-      if (fallbackErr?.code === 1) {
-        const ipCoords = await getIpBasedCoordinates();
-        if (ipCoords) return ipCoords;
+      navigator.geolocation.getCurrentPosition(handlePosition, handleError, options);
+    } catch { }
 
-        throw new Error(
-          'Location access is blocked in Safari. Tap the "aA" or settings icon in the Safari address bar > Website Settings > Location > Allow, then tap Auto-Detect again.'
-        );
-      }
-
-      console.warn('Network geolocation failed, attempting IP-based geolocation fallback:', fallbackErr);
-
-      // Attempt 3: IP-based Geolocation fallback
-      const ipCoords = await getIpBasedCoordinates();
-      if (ipCoords) {
-        return ipCoords;
-      }
-
-      throw new Error(
-        fallbackErr?.message ||
-        'Unable to detect GPS location. Please check your browser location settings or enter your address manually.'
-      );
-    }
-  }
+    try {
+      watchId = navigator.geolocation.watchPosition(handlePosition, handleError, options);
+    } catch { }
+  });
 }
 
 /**
