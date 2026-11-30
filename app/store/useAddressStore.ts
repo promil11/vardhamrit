@@ -212,6 +212,9 @@ export const useAddressStore = create<AddressState>((set, get) => ({
     } catch (err) {
       console.warn('Auto-detect location failed or denied:', err);
       set({ isLocating: false });
+      if (force) {
+        throw err;
+      }
       return null;
     }
   },
