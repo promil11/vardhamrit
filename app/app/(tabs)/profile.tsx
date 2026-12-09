@@ -13,6 +13,8 @@ import {
   Animated,
   Easing,
   Linking,
+  TextInput,
+  ActivityIndicator,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -86,7 +88,7 @@ export function normalizeMorningCup(val?: string | null): string {
 export default function ProfileScreen() {
   const router = useRouter();
   const { isTablet } = useResponsive();
-  const { user, logout, setPreferredBlend: setPreferredBlendStore, updateUserProfile, completeTour } = useAuth();
+  const { user, logout, deleteAccount, setPreferredBlend: setPreferredBlendStore, updateUserProfile, completeTour } = useAuth();
   const { startTour } = useTourStore();
   const { wishlistIds } = useWishlistStore();
   const wishlistCount = wishlistIds.length;
@@ -103,6 +105,9 @@ export default function ProfileScreen() {
   const [editingAddress, setEditingAddress] = useState<Address | null>(null);
   const [editProfileModalVisible, setEditProfileModalVisible] = useState(false);
   const [signOutModalVisible, setSignOutModalVisible] = useState(false);
+  const [deleteAccountModalVisible, setDeleteAccountModalVisible] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [deleteModalVisible, setDeleteModalVisible] = useState(false);
   const [addressToDelete, setAddressToDelete] = useState<Address | null>(null);
   const [isDeletingAddress, setIsDeletingAddress] = useState(false);
@@ -355,6 +360,26 @@ export default function ProfileScreen() {
     } catch (e) {
       console.warn('Logout error:', e);
       router.replace('/auth/login');
+    }
+  };
+
+  const confirmDeleteAccount = async () => {
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE' || isDeletingAccount) {
+      return;
+    }
+    setIsDeletingAccount(true);
+    try {
+      await deleteAccount();
+      setDeleteAccountModalVisible(false);
+      setDeleteConfirmText('');
+      router.replace('/auth/login');
+    } catch (err: any) {
+      Alert.alert(
+        'Could Not Delete Account',
+        err?.message || 'Unable to delete your account right now. Please try again.'
+      );
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -1096,12 +1121,7 @@ export default function ProfileScreen() {
 
             <TouchableOpacity
               style={styles.menuRow}
-              onPress={() =>
-                Alert.alert(
-                  'Vardhamrit Tea Sommelier',
-                  'Have questions on blends, brewing methods, or water ratios? Our master blenders are on call 24/7.'
-                )
-              }
+              onPress={() => router.push('/support')}
             >
               <View style={[styles.menuIconContainer, { backgroundColor: '#FEF3C7' }]}>
                 <Icon name="message-square" size={16} color="#B45309" />
@@ -1115,18 +1135,39 @@ export default function ProfileScreen() {
             <TouchableOpacity
               style={styles.menuRow}
               onPress={() =>
-                Alert.alert(
-                  'Direct Harvest Purity Guarantee',
-                  'Every pack of Vardhamrit tea is 100% single-estate or garden-direct, vacuum-sealed with zero artificial flavors or colors.'
-                )
+                router.push({
+                  pathname: '/legal',
+                  params: { tab: 'privacy' },
+                })
               }
             >
-              <View style={[styles.menuIconContainer, { backgroundColor: '#F3F4F6' }]}>
-                <Icon name="leaf" size={16} color={theme.colors.primary} />
+              <View style={[styles.menuIconContainer, { backgroundColor: '#EFF6FF' }]}>
+                <Icon name="shield-check" size={16} color="#1D4ED8" />
               </View>
-              <Text style={styles.menuText}>Direct Estate Purity Guarantee</Text>
+              <Text style={styles.menuText}>Privacy Policy, Terms & Refund</Text>
               <Icon name="chevron-right" size={14} color="#9CA3AF" />
             </TouchableOpacity>
+
+            <View style={styles.menuDivider} />
+
+            {user && user.id !== 9999 && (
+              <>
+                <View style={styles.menuDivider} />
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setDeleteConfirmText('');
+                    setDeleteAccountModalVisible(true);
+                  }}
+                >
+                  <View style={[styles.menuIconContainer, { backgroundColor: '#FEE2E2' }]}>
+                    <Icon name="trash-2" size={16} color="#DC2626" />
+                  </View>
+                  <Text style={[styles.menuText, { color: '#DC2626' }]}>Delete Account</Text>
+                  <Icon name="chevron-right" size={14} color="#EF4444" />
+                </TouchableOpacity>
+              </>
+            )}
           </View>
 
           <TouchableOpacity
@@ -1226,6 +1267,77 @@ export default function ProfileScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Delete Account Confirmation Modal */}
+      <Modal
+        visible={deleteAccountModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !isDeletingAccount && setDeleteAccountModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.signOutModalCard}>
+            <View style={styles.signOutIconDisc}>
+              <Icon name="trash-2" size={22} color="#DC2626" />
+            </View>
+
+            <Text style={styles.signOutModalTitle}>Delete Account Permanently?</Text>
+            <Text style={styles.signOutModalMessage}>
+              This permanently removes your profile, saved addresses, wishlist, and Tea Coins. Statutory GST order invoices remain archived for legal compliance. Type DELETE below to confirm.
+            </Text>
+
+            <TextInput
+              value={deleteConfirmText}
+              onChangeText={setDeleteConfirmText}
+              placeholder="Type DELETE to confirm"
+              placeholderTextColor="#9CA3AF"
+              autoCapitalize="characters"
+              style={{
+                width: '100%',
+                borderWidth: 1,
+                borderColor: '#FCA5A5',
+                backgroundColor: '#FEF2F2',
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                fontSize: 13,
+                fontWeight: '700',
+                color: '#991B1B',
+                textAlign: 'center',
+                marginBottom: 14,
+              }}
+            />
+
+            <View style={styles.signOutModalButtonsRow}>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                disabled={isDeletingAccount}
+                onPress={() => setDeleteAccountModalVisible(false)}
+                style={styles.signOutCancelBtn}
+              >
+                <Text style={styles.signOutCancelBtnText}>Keep Account</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.8}
+                disabled={deleteConfirmText.trim().toUpperCase() !== 'DELETE' || isDeletingAccount}
+                onPress={confirmDeleteAccount}
+                style={[
+                  styles.signOutConfirmBtn,
+                  (deleteConfirmText.trim().toUpperCase() !== 'DELETE' || isDeletingAccount) && { opacity: 0.45 },
+                ]}
+              >
+                {isDeletingAccount ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.signOutConfirmBtnText}>Delete Forever</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* App Tour Guide Modal */}
       <AppTourGuideModal
         currentScreen="profile"

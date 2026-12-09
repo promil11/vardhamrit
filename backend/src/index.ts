@@ -32,11 +32,61 @@ import { testConnection } from './config/db';
 const app = express();
 const server = http.createServer(app);
 
+const isDev = process.env.NODE_ENV !== 'production';
+
+// Build explicit CORS allowlist from environment variables
+const configuredOrigins = new Set<string>(
+  [
+    process.env.ADMIN_WEB_URL,
+    process.env.STORE_FRONTEND_URL,
+    process.env.API_BASE_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    process.env.MOBILE_APP_URL,
+    ...(process.env.CORS_ALLOWED_ORIGINS ? process.env.CORS_ALLOWED_ORIGINS.split(',') : []),
+  ]
+    .map((v) => (v || '').trim().replace(/\/+$/, ''))
+    .filter((v) => v && v !== '*')
+);
+
+const allowAllConfigured = process.env.CORS_ALLOWED_ORIGINS?.trim() === '*';
+
+function isOriginAllowed(origin?: string): boolean {
+  // Native mobile apps, curl, Postman, and server-to-server webhooks omit Origin
+  if (!origin) return true;
+  if (allowAllConfigured) return true;
+
+  const normalized = origin.trim().replace(/\/+$/, '');
+  if (configuredOrigins.has(normalized)) return true;
+
+  if (isDev) {
+    if (
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized) ||
+      /^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/i.test(normalized) ||
+      /^exp:\/\//i.test(normalized)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+const corsOriginHandler = (
+  origin: string | undefined,
+  callback: (err: Error | null, allow?: boolean) => void
+) => {
+  if (isOriginAllowed(origin)) {
+    return callback(null, true);
+  }
+  return callback(null, false);
+};
+
 // Initialize Socket.io
 export const io = new SocketIOServer(server, {
   cors: {
-    origin: '*',
+    origin: corsOriginHandler,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+    credentials: true,
   },
 });
 
@@ -56,9 +106,10 @@ app.use(
 );
 app.use(
   cors({
-    origin: '*', // Adjust or restrict in production as needed
+    origin: corsOriginHandler,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-razorpay-signature'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-razorpay-signature', 'x-gokwik-signature'],
+    credentials: true,
   })
 );
 
@@ -72,8 +123,6 @@ app.use(
   })
 );
 app.use(express.urlencoded({ limit: '15mb', extended: true }));
-
-const isDev = process.env.NODE_ENV !== 'production';
 
 // Global Rate Limiting
 const globalLimiter = rateLimit({

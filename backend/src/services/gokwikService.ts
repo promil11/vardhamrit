@@ -74,6 +74,12 @@ export async function createGokwikCheckoutSession(params: CreateGokwikSessionPar
     if (!v) {
       throw new AppError(`Product variant ${item.variantId} not found or unavailable`, 400);
     }
+    if (Number(v.stock_quantity) < Number(item.quantity)) {
+      throw new AppError(
+        `Insufficient stock for ${v.sku || `variant ${v.id}`}. Available: ${v.stock_quantity}`,
+        400
+      );
+    }
     let price = Number(v.price);
     if (promoMap.has(v.id)) {
       price = Math.min(price, promoMap.get(v.id)!);
@@ -228,6 +234,7 @@ export async function confirmGokwikSessionPayment(
     paymentRef?: string;
     userId?: number;
     raw?: any;
+    allowExpired?: boolean;
   }
 ) {
   const connection = await pool.getConnection();
@@ -261,12 +268,24 @@ export async function confirmGokwikSessionPayment(
       };
     }
 
+    if (session.payment_status === 'CANCELLED') {
+      throw new AppError('Payment session was cancelled. Please initiate a new checkout.', 400);
+    }
+
+    if (
+      !options?.allowExpired &&
+      session.expires_at &&
+      new Date(session.expires_at).getTime() < Date.now()
+    ) {
+      throw new AppError('Payment session has expired. Please start a new payment.', 400);
+    }
+
     const sessionData = typeof session.session_data === 'string'
       ? JSON.parse(session.session_data)
       : session.session_data;
 
-    // NOW CREATE THE ACTUAL ORDER IN THE DATABASE WITH STATUS PAID!
-    const createdOrder = await createOrder({
+    // NOW CREATE THE ACTUAL ORDER IN THE DATABASE WITH STATUS PAID ON THE SAME TRANSACTION!
+    const createdOrder: any = await createOrder({
       userId: session.user_id,
       address: sessionData.address,
       items: sessionData.items,
@@ -274,6 +293,7 @@ export async function confirmGokwikSessionPayment(
       coinsToRedeem: sessionData.coinsToRedeem,
       paymentMethod: 'UPI',
       initialPaymentStatus: 'PAID',
+      existingConnection: connection,
     });
 
     const paymentId = options?.paymentRef || `GK_PAY_${Date.now()}`;
@@ -309,6 +329,10 @@ export async function confirmGokwikSessionPayment(
     );
 
     await connection.commit();
+
+    if (typeof createdOrder.dispatchPostCommitEvents === 'function') {
+      createdOrder.dispatchPostCommitEvents();
+    }
 
     // Broadcast Real-time socket events
     if (io) {
@@ -442,7 +466,15 @@ export async function requestSessionVpaCollect(sessionId: string, vpa: string, u
  * Webhook handler
  */
 export async function processGokwikWebhook(rawBody: string, signature: string) {
-  if (GOKWIK_CONFIG.env === 'production' && signature) {
+  if (GOKWIK_CONFIG.env === 'production') {
+    if (!signature) {
+      throw new AppError('Missing GoKwik webhook signature', 400);
+    }
+    const isValid = verifyGoKwikSignature(rawBody, signature);
+    if (!isValid) {
+      throw new AppError('Invalid GoKwik webhook signature', 400);
+    }
+  } else if (signature) {
     const isValid = verifyGoKwikSignature(rawBody, signature);
     if (!isValid) {
       throw new AppError('Invalid GoKwik webhook signature', 400);
@@ -463,6 +495,7 @@ export async function processGokwikWebhook(rawBody: string, signature: string) {
     return await confirmGokwikSessionPayment(sessionId, {
       paymentRef: data?.payment_id || data?.id,
       raw: eventData,
+      allowExpired: true,
     });
   }
 

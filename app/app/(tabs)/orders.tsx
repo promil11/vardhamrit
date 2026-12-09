@@ -22,7 +22,11 @@ import { theme } from '../../theme';
 import { useCartStore } from '../../store/useCartStore';
 import { CartItem } from '../../types';
 import { OrdersSkeleton } from '../../components/common/Skeleton';
-import { fetchUserOrders } from '../../services/orderClientService';
+import {
+  fetchUserOrders,
+  cancelUserOrder,
+  downloadAndShareInvoice,
+} from '../../services/orderClientService';
 import { api } from '../../services/api';
 import { socket } from '../../services/socketService';
 import { EmptyState } from '../../components/common/EmptyState';
@@ -44,6 +48,8 @@ interface OrderItemPreview {
 interface OrderRecord {
   id: string;
   rawId?: number;
+  rawStatus?: string;
+  invoiceNumber?: string;
   hasReviewed?: boolean;
   date: string;
   status: 'DELIVERED' | 'DISPATCHED' | 'PACKED' | 'CONFIRMED' | 'PLACED' | 'CANCELLED';
@@ -148,6 +154,13 @@ export default function OrdersScreen() {
   const [selectedReorderOrder, setSelectedReorderOrder] = useState<OrderRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // GST Invoice & Order Cancellation state
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+  const [cancelModalVisible, setCancelModalVisible] = useState(false);
+  const [orderToCancel, setOrderToCancel] = useState<OrderRecord | null>(null);
+  const [cancelReason, setCancelReason] = useState('Ordered by mistake');
+  const [cancellingOrder, setCancellingOrder] = useState(false);
+
   const loadOrders = async (isRefresh = false) => {
     try {
       if (!isRefresh) {
@@ -202,6 +215,8 @@ export default function OrdersScreen() {
           return {
             id: o.order_number || `VRD-${o.id}`,
             rawId: Number(o.id),
+            rawStatus,
+            invoiceNumber: o.invoice_number || undefined,
             date: new Date(o.created_at).toLocaleDateString('en-IN', {
               month: 'short',
               day: 'numeric',
@@ -605,15 +620,76 @@ export default function OrdersScreen() {
   };
 
   const handleHelp = (orderId: string) => {
-    Alert.alert(
-      `Support for Order #${orderId}`,
-      'Our Tea Sommelier & Delivery Concierge is available 24/7. Would you like to call or chat?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Call Sommelier', onPress: () => { } },
-        { text: 'Live Chat', onPress: () => { } },
-      ]
-    );
+    router.push({
+      pathname: '/support',
+      params: { orderId },
+    });
+  };
+
+  const handleDownloadInvoice = async (order: OrderRecord) => {
+    if (!order.rawId || downloadingInvoiceId) return;
+    setDownloadingInvoiceId(order.id);
+    try {
+      await downloadAndShareInvoice(order.rawId, order.id);
+      if (Platform.OS === 'web') {
+        setToastMessage(`GST Invoice #${order.id} downloaded!`);
+        setTimeout(() => setToastMessage(null), 3500);
+      }
+    } catch (err: any) {
+      Alert.alert(
+        'Invoice Unavailable',
+        err?.message || 'Unable to download GST invoice for this order right now.'
+      );
+    } finally {
+      setDownloadingInvoiceId(null);
+    }
+  };
+
+  const handleOpenCancelOrder = (order: OrderRecord) => {
+    setOrderToCancel(order);
+    setCancelReason('Ordered by mistake');
+    setCancelModalVisible(true);
+  };
+
+  const confirmCancelOrder = async () => {
+    if (!orderToCancel?.rawId || cancellingOrder) return;
+    setCancellingOrder(true);
+    try {
+      await cancelUserOrder(orderToCancel.rawId, cancelReason);
+      const cancelledId = orderToCancel.id;
+      setOrders((prev) =>
+        prev.map((ord) =>
+          ord.id === cancelledId
+            ? {
+                ...ord,
+                status: 'CANCELLED',
+                rawStatus: 'CANCELLED',
+                stepIndex: 0,
+                statusLabel: 'Cancelled',
+                eta: `Reason: ${cancelReason}`,
+                rejectionReason: cancelReason,
+              }
+            : ord
+        )
+      );
+      setCancelModalVisible(false);
+      setOrderToCancel(null);
+      if (Platform.OS !== 'web') {
+        try {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        } catch {}
+      }
+      setToastMessage(`Order #${cancelledId} cancelled.`);
+      setTimeout(() => setToastMessage(null), 3500);
+      loadOrders(true);
+    } catch (err: any) {
+      Alert.alert(
+        'Cannot Cancel Order',
+        err?.message || 'Unable to cancel this order.'
+      );
+    } finally {
+      setCancellingOrder(false);
+    }
   };
 
   const activeOrders = useMemo(
@@ -717,7 +793,7 @@ export default function OrdersScreen() {
   };
 
   const renderPaginationFooter = () => {
-    if (totalFilteredCount === 0) return null;
+    if (totalFilteredCount === 0 || totalPages <= 1) return null;
 
     return (
       <View style={[styles.paginationCard, isTablet && { padding: 18, borderRadius: 18 }]}>
@@ -1002,18 +1078,50 @@ export default function OrdersScreen() {
               <Text style={[styles.totalAmount, isTablet && { fontSize: 20 }]}>₹{item.total}</Text>
             </View>
 
-            {/* Help Button */}
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => handleHelp(item.id)}
-              style={[styles.helpBtn, isTablet && { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 }]}
-            >
-              <Icon name="sparkles" size={isTablet ? 16 : 13} color={theme.colors.textSecondary} />
-              <Text style={[styles.helpBtnText, isTablet && { fontSize: 14 }]}>Help</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {/* GST Invoice Button */}
+              {item.rawId && ['CONFIRMED', 'PACKED', 'DISPATCHED', 'DELIVERED'].includes(item.status) && (
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  disabled={downloadingInvoiceId === item.id}
+                  onPress={() => handleDownloadInvoice(item)}
+                  style={[styles.invoiceBtn, isTablet && { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 }]}
+                >
+                  {downloadingInvoiceId === item.id ? (
+                    <ActivityIndicator size="small" color={theme.colors.primary} />
+                  ) : (
+                    <>
+                      <Icon name="receipt" size={isTablet ? 15 : 12.5} color={theme.colors.primary} />
+                      <Text style={[styles.invoiceBtnText, isTablet && { fontSize: 13 }]}>GST Invoice</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              )}
+
+              {/* Help Button */}
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => handleHelp(item.id)}
+                style={[styles.helpBtn, isTablet && { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 }]}
+              >
+                <Icon name="headphones" size={isTablet ? 16 : 13} color={theme.colors.textSecondary} />
+                <Text style={[styles.helpBtnText, isTablet && { fontSize: 14 }]}>Help</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           <View style={[styles.actionButtonsRow, isTablet && { gap: 14 }]}>
+            {/* Cancel Order Button for eligible orders */}
+            {item.rawId && ['PLACED', 'CONFIRMED', 'APPROVED'].includes((item.rawStatus || item.status).toUpperCase()) ? (
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={() => handleOpenCancelOrder(item)}
+                style={[styles.cancelOrderBtn, isTablet && { paddingVertical: 11, borderRadius: 10 }]}
+              >
+                <Icon name="x" size={isTablet ? 16 : 13} color="#DC2626" />
+                <Text style={[styles.cancelOrderBtnText, isTablet && { fontSize: 14.5 }]}>Cancel Order</Text>
+              </TouchableOpacity>
+            ) : null}
             {/* Single Rate Order Button or Reviewed Badge for Delivered Orders */}
             {item.status === 'DELIVERED' ? (
               item.hasReviewed ? (
@@ -1725,6 +1833,91 @@ export default function OrdersScreen() {
             >
               <Text style={[styles.reorderCancelText, isTablet && { fontSize: 15 }]}>Cancel</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* 6B. CANCEL ORDER CONFIRMATION MODAL */}
+      <Modal
+        visible={cancelModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !cancellingOrder && setCancelModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, isTablet && { maxWidth: 480, alignSelf: 'center', width: '100%' }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <Text style={[styles.modalTitle, isTablet && { fontSize: 18 }]}>
+                Cancel Order #{orderToCancel?.id}
+              </Text>
+              <TouchableOpacity
+                disabled={cancellingOrder}
+                onPress={() => setCancelModalVisible(false)}
+                style={{ padding: 4 }}
+              >
+                <Icon name="x" size={18} color={theme.colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, marginBottom: 12, lineHeight: 18 }}>
+              If you paid online, an automatic refund will be initiated back to your original payment method.
+            </Text>
+
+            <Text style={[styles.tagsHeading, { marginBottom: 8 }]}>Select a reason</Text>
+            <View style={[styles.tagGrid, { marginBottom: 12 }]}>
+              {[
+                'Ordered by mistake',
+                'Need to change address',
+                'Want to change pack size',
+                'Delivery taking too long',
+              ].map((reasonOpt) => {
+                const selected = cancelReason === reasonOpt;
+                return (
+                  <TouchableOpacity
+                    key={reasonOpt}
+                    onPress={() => setCancelReason(reasonOpt)}
+                    style={[styles.reviewTagChip, selected && styles.reviewTagChipActive]}
+                  >
+                    <Text style={[styles.reviewTagText, selected && styles.reviewTagTextActive]}>
+                      {reasonOpt}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <TextInput
+              style={[styles.reviewInput, { height: 70, marginBottom: 14 }]}
+              placeholder="Optional note..."
+              placeholderTextColor="#9CA3AF"
+              value={cancelReason}
+              onChangeText={setCancelReason}
+              multiline
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                disabled={cancellingOrder}
+                onPress={() => setCancelModalVisible(false)}
+                style={[styles.reorderBtn, { flex: 1, paddingVertical: 11 }]}
+              >
+                <Text style={styles.reorderBtnText}>Keep Order</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={cancellingOrder}
+                onPress={confirmCancelOrder}
+                style={[styles.confirmCancelBtn, { flex: 1, opacity: cancellingOrder ? 0.65 : 1 }]}
+              >
+                {cancellingOrder ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.confirmCancelBtnText}>Confirm Cancel</Text>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -2533,6 +2726,52 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: theme.typography.weights.bold,
     color: theme.colors.textSecondary,
+  },
+  invoiceBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  invoiceBtnText: {
+    fontSize: 11.5,
+    fontWeight: theme.typography.weights.bold,
+    color: theme.colors.primary,
+  },
+  cancelOrderBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1.2,
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  cancelOrderBtnText: {
+    color: '#DC2626',
+    fontSize: 12,
+    fontWeight: theme.typography.weights.extraBold,
+  },
+  confirmCancelBtn: {
+    backgroundColor: '#DC2626',
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmCancelBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: theme.typography.weights.extraBold,
   },
   actionButtonsRow: {
     flexDirection: 'row',

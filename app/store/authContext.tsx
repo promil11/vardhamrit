@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { api } from '../services/api';
 import { storage } from '../services/storage';
+import { deleteUserAccount } from '../services/userClientService';
 import { useCartStore } from './useCartStore';
 import { useWishlistStore } from './useWishlistStore';
 import { useAddressStore } from './useAddressStore';
@@ -57,6 +59,7 @@ interface AuthContextType {
     avatarUrl?: string
   ) => Promise<{ inviteBonusAwarded?: boolean; user?: User; message?: string }>;
   logout: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
   refreshUser: () => Promise<void>;
   completeTour: () => Promise<void>;
   updateUserProfile: (data: {
@@ -112,7 +115,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (finalStatus !== 'granted') return;
 
-      const tokenData = await Notifications.getExpoPushTokenAsync();
+      const rawProjectId =
+        process.env.EXPO_PUBLIC_EAS_PROJECT_ID ||
+        Constants.expoConfig?.extra?.eas?.projectId ||
+        Constants.easConfig?.projectId;
+
+      const isValidUuid =
+        typeof rawProjectId === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawProjectId.trim());
+
+      const tokenData = isValidUuid
+        ? await Notifications.getExpoPushTokenAsync({ projectId: rawProjectId.trim() })
+        : await Notifications.getExpoPushTokenAsync();
       if (tokenData?.data) {
         await api.patch('/auth/push-token', { pushToken: tokenData.data });
       }
@@ -365,6 +379,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     useAddressStore.getState().clearAddresses();
   };
 
+  const deleteAccount = async () => {
+    await deleteUserAccount();
+    await logout();
+  };
+
   const refreshUser = async () => {
     try {
       const res = await api.get('/auth/me');
@@ -435,6 +454,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginAsGuest,
         register,
         logout,
+        deleteAccount,
         refreshUser,
         completeTour,
         updateUserProfile,

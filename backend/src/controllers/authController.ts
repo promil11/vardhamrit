@@ -1,9 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import pool from '../config/db';
 import { sendSuccess, sendError } from '../utils/response';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
+import { verifyFirebaseIdToken } from '../utils/firebaseAuth';
 import { sendOtpEmail } from '../services/emailService';
 import { sendSmsOtp, normalizeIndianPhone } from '../services/smsService';
 
@@ -12,7 +14,7 @@ export const registerSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   email: z.string().email('Invalid email address').optional().nullable(),
   phone: z.string().min(10, 'Phone must be at least 10 digits').max(15).optional().nullable(),
-  role: z.enum(['customer', 'admin']).optional().default('customer'),
+  role: z.literal('customer').optional().default('customer'),
   inviteCode: z.string().trim().optional().nullable(),
   preferredBlend: z.string().trim().max(100).optional().nullable(),
   favoriteMorningCup: z.string().trim().max(100).optional().nullable(),
@@ -21,6 +23,16 @@ export const registerSchema = z.object({
 }).refine((data) => data.email || data.phone, {
   message: 'Either email or phone must be provided',
   path: ['email'],
+});
+
+export const firebasePhoneLoginSchema = z.object({
+  phone: z.string().min(10, 'Valid 10-digit mobile number required').max(15),
+  idToken: z.string().min(10, 'Verified Firebase ID token is required'),
+  name: z.string().optional(),
+  favoriteMorningCup: z.string().optional(),
+  email: z.string().email('Invalid email address').optional().nullable().or(z.literal('')),
+  inviteCode: z.string().optional(),
+  avatarUrl: z.string().optional(),
 });
 
 export const loginSchema = z.object({
@@ -150,13 +162,13 @@ export async function register(req: Request, res: Response, next: NextFunction) 
       name,
       email,
       phone,
-      role = 'customer',
       inviteCode,
       preferredBlend,
       favoriteMorningCup,
       avatarUrl,
       avatar_url,
     } = req.body;
+    const role = 'customer' as const;
     const morningCup = (favoriteMorningCup || preferredBlend || '').trim();
     const finalAvatarUrl = avatarUrl || avatar_url || null;
     if (!morningCup) {
@@ -824,9 +836,26 @@ export async function login(req: Request, res: Response, next: NextFunction) {
     }
 
     if (user.role === 'admin') {
-      const adminSecret = process.env.ADMIN_PASSWORD || 'Admin@123';
-      if (password !== adminSecret) {
-        return sendError(res, 'Invalid admin password. Please check your credentials.', 401);
+      const adminPasswordHash = process.env.ADMIN_PASSWORD_HASH?.trim();
+      const configuredAdminSecret = process.env.ADMIN_PASSWORD?.trim();
+      const isProd = process.env.NODE_ENV === 'production';
+
+      if (adminPasswordHash) {
+        const matches = await bcrypt.compare(String(password), adminPasswordHash);
+        if (!matches) {
+          return sendError(res, 'Invalid admin password. Please check your credentials.', 401);
+        }
+      } else {
+        const adminSecret = configuredAdminSecret || (!isProd ? 'Admin@123' : '');
+        if (!adminSecret) {
+          console.error('[Auth] ADMIN_PASSWORD or ADMIN_PASSWORD_HASH is not configured in production.');
+          return sendError(res, 'Admin authentication is not configured on the server.', 500);
+        }
+        const providedDigest = crypto.createHash('sha256').update(String(password)).digest();
+        const expectedDigest = crypto.createHash('sha256').update(adminSecret).digest();
+        if (!crypto.timingSafeEqual(providedDigest, expectedDigest)) {
+          return sendError(res, 'Invalid admin password. Please check your credentials.', 401);
+        }
       }
     } else {
       return sendError(
@@ -983,6 +1012,23 @@ export async function firebasePhoneLogin(req: Request, res: Response, next: Next
     const cleanPhone = normalizeIndianPhone(phone);
     if (!cleanPhone || cleanPhone.length !== 10) {
       return sendError(res, 'Valid 10-digit mobile number required', 400);
+    }
+
+    if (!idToken || typeof idToken !== 'string') {
+      return sendError(res, 'Verified Firebase ID token is required', 401);
+    }
+
+    let decodedToken: any;
+    try {
+      decodedToken = await verifyFirebaseIdToken(idToken);
+    } catch (verifyErr: any) {
+      console.warn('[FirebaseAuth] Token verification failed:', verifyErr?.message || verifyErr);
+      return sendError(res, 'Invalid or expired Firebase authentication token', 401);
+    }
+
+    const tokenPhone = normalizeIndianPhone(decodedToken.phone_number || '');
+    if (!tokenPhone || tokenPhone !== cleanPhone) {
+      return sendError(res, 'Phone number does not match the verified Firebase session', 401);
     }
 
     const variants = getPhoneVariants(cleanPhone);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,16 +8,27 @@ import {
   Alert,
   Platform,
   Image,
+  Linking,
+  Modal,
+  TextInput,
+  ActivityIndicator,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Haptics from 'expo-haptics';
 import { theme } from '../theme';
 import { Icon } from '../components/common/Icon';
 import { EmptyState } from '../components/common/EmptyState';
 import { OrderTrackingSkeleton } from '../components/common/Skeleton';
-import { fetchUserOrders } from '../services/orderClientService';
+import {
+  fetchUserOrders,
+  cancelUserOrder,
+  downloadAndShareInvoice,
+} from '../services/orderClientService';
 import { socket } from '../services/socketService';
 import { useResponsive } from '../utils/responsive';
+
+const ESTATE_DISPATCH_PHONE = '+919876543210';
 
 interface Step {
   id: number;
@@ -39,166 +50,23 @@ interface OrderItemPreview {
 
 interface TrackedOrder {
   id: string;
+  rawId?: number;
+  rawStatus: string;
   orderNumber: string;
   date: string;
   status: string;
   statusLabel: string;
   eta: string;
-  trackingNumber: string;
+  courierName?: string | null;
+  trackingNumber?: string | null;
+  invoiceNumber?: string | null;
   deliveryAddress: string;
   total: number;
   paymentMethod: string;
   paymentStatus?: string;
-  rider: {
-    name: string;
-    fleet: string;
-    rating: string;
-    phone: string;
-    otp: string;
-  };
   items: OrderItemPreview[];
   steps: Step[];
 }
-
-const FALLBACK_TRACKING_ORDERS: Record<string, TrackedOrder> = {
-  'VRD-781902': {
-    id: 'VRD-781902',
-    orderNumber: 'VRD-781902',
-    date: 'Today, 04:30 PM',
-    status: 'DISPATCHED',
-    statusLabel: 'Out for Express Delivery',
-    eta: 'Arriving in ~18 mins',
-    trackingNumber: 'EXP-BLR-781902',
-    deliveryAddress: 'Home • Flat 402, Green Glen Layout, Bangalore',
-    total: 458,
-    paymentMethod: 'UPI • Google Pay',
-    rider: {
-      name: 'Suresh Kumar',
-      fleet: 'Vardhamrit Express Fleet',
-      rating: '4.9 ★ (1.2k deliveries)',
-      phone: '+91 98765 43210',
-      otp: '4921',
-    },
-    items: [
-      {
-        id: 1,
-        name: 'Vardhamrit Royal Assam CTC Chai',
-        variant: '500 g Granules',
-        qty: 1,
-        price: 279,
-        imageUrl:
-          'https://images.unsplash.com/photo-1576092768241-dec231879fc3?w=300&q=80',
-      },
-      {
-        id: 2,
-        name: 'Royal Elaichi Green Cardamom Chai',
-        variant: '250 g Whole Pods',
-        qty: 1,
-        price: 179,
-        imageUrl:
-          'https://images.unsplash.com/photo-1597481499750-3e6b22637e12?w=300&q=80',
-      },
-    ],
-    steps: [
-      {
-        id: 1,
-        title: 'Order Placed & Confirmed',
-        subtitle: 'Fresh estate harvest batch reserved',
-        time: '04:30 PM',
-        completed: true,
-        current: false,
-      },
-      {
-        id: 2,
-        title: 'Packed at Siliguri Hub',
-        subtitle: 'Sealed with aroma-lock technology',
-        time: '04:38 PM',
-        completed: true,
-        current: false,
-      },
-      {
-        id: 3,
-        title: 'Out for Quick Delivery',
-        subtitle: 'Assigned to your express rider Suresh Kumar',
-        time: 'Est. 18 mins',
-        completed: true,
-        current: true,
-      },
-      {
-        id: 4,
-        title: 'Delivered at Doorstep',
-        subtitle: 'Brisk golden cup at your door',
-        time: 'Est. ~04:55 PM',
-        completed: false,
-        current: false,
-      },
-    ],
-  },
-  'VRD-265100': {
-    id: 'VRD-265100',
-    orderNumber: 'VRD-265100',
-    date: 'Today, 04:15 PM',
-    status: 'DISPATCHED',
-    statusLabel: 'Out for Express Delivery',
-    eta: 'Arriving in ~25 mins',
-    trackingNumber: 'EXP-BLR-265100',
-    deliveryAddress: 'Home • Flat 402, Green Glen Layout, Bangalore',
-    total: 362,
-    paymentMethod: 'UPI • Google Pay',
-    rider: {
-      name: 'Ramesh Patel',
-      fleet: 'Vardhamrit Express Fleet',
-      rating: '4.8 ★ (890 deliveries)',
-      phone: '+91 98123 45678',
-      otp: '3180',
-    },
-    items: [
-      {
-        id: 4,
-        name: 'Vardhamrit Single Estate CTC Gold',
-        variant: '250 g Granules',
-        qty: 2,
-        price: 169,
-        imageUrl:
-          'https://images.unsplash.com/photo-1576092768241-dec231879fc3?w=300&q=80',
-      },
-    ],
-    steps: [
-      {
-        id: 1,
-        title: 'Order Placed & Confirmed',
-        subtitle: 'Single estate batch verified',
-        time: '04:15 PM',
-        completed: true,
-        current: false,
-      },
-      {
-        id: 2,
-        title: 'Packed & Quality Verified',
-        subtitle: 'Vacuum sealed for peak briskness',
-        time: '04:22 PM',
-        completed: true,
-        current: false,
-      },
-      {
-        id: 3,
-        title: 'Out for Quick Delivery',
-        subtitle: 'Assigned to Ramesh Patel on transit route',
-        time: 'Est. 25 mins',
-        completed: true,
-        current: true,
-      },
-      {
-        id: 4,
-        title: 'Delivered at Doorstep',
-        subtitle: 'Fresh artisanal chai delivery',
-        time: 'Est. ~04:50 PM',
-        completed: false,
-        current: false,
-      },
-    ],
-  },
-};
 
 export default function OrderTrackingScreen() {
   const router = useRouter();
@@ -212,6 +80,11 @@ export default function OrderTrackingScreen() {
   const [activeFilterTab, setActiveFilterTab] = useState<string>('all');
   const [dynamicOrders, setDynamicOrders] = useState<TrackedOrder[]>([]);
   const [loading, setLoading] = useState(true);
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+  const [cancelModalOrder, setCancelModalOrder] = useState<TrackedOrder | null>(null);
+  const [cancelReason, setCancelReason] = useState('Ordered by mistake');
+  const [cancelling, setCancelling] = useState(false);
+  const [copiedTrackingId, setCopiedTrackingId] = useState<string | null>(null);
 
   // Parse requested IDs
   const requestedOrderIds = useMemo(() => {
@@ -224,330 +97,338 @@ export default function OrderTrackingScreen() {
     return [];
   }, [params.orderIds, params.orderId]);
 
-  useEffect(() => {
-    async function loadOrdersFromBackend() {
-      try {
-        setLoading(true);
-        const res = await fetchUserOrders(1, 50);
-        if (res.orders && res.orders.length > 0) {
-          const mapped: TrackedOrder[] = res.orders
-            .filter((o: any) => {
-              const oId = String(o.order_number || `VRD-${o.id}`);
-              const rawStatus = String(o.order_status || o.status || '').toUpperCase();
-              return (
-                requestedOrderIds.includes(oId) ||
-                ['PLACED', 'CONFIRMED', 'PACKED', 'DISPATCHED'].includes(rawStatus)
-              );
-            })
-            .map((o: any, idx: number) => {
-              const id = o.order_number || `VRD-${o.id}`;
-              const fallbackRiders = [
+  const loadOrdersFromBackend = useCallback(async () => {
+    try {
+      setLoading(true);
+      const res = await fetchUserOrders(1, 50);
+      if (res.orders && res.orders.length > 0) {
+        const mapped: TrackedOrder[] = res.orders
+          .filter((o: any) => {
+            const oId = String(o.order_number || `VRD-${o.id}`);
+            const rawStatus = String(o.order_status || o.status || '').toUpperCase();
+            return (
+              requestedOrderIds.includes(oId) ||
+              ['PLACED', 'CONFIRMED', 'APPROVED', 'PACKED', 'DISPATCHED'].includes(rawStatus)
+            );
+          })
+          .map((o: any) => {
+            const id = o.order_number || `VRD-${o.id}`;
+            const addr = o.address_snapshot;
+            const addressStr = addr
+              ? `${addr.tag || 'Home'} • ${addr.line1 || addr.addressLine || ''}${addr.city ? `, ${addr.city}` : ''}`
+              : 'Delivery address on file';
+
+            const rawStatus = String(o.order_status || o.status || 'PLACED').toUpperCase();
+            const courierName = o.courier_name ? String(o.courier_name).trim() : null;
+            const trackingNumber = o.tracking_number ? String(o.tracking_number).trim() : null;
+
+            const historyMap = new Map<string, string>();
+            if (Array.isArray(o.status_history)) {
+              for (const h of o.status_history) {
+                const stKey = String(h.status || '').toUpperCase();
+                if (stKey && h.created_at) {
+                  historyMap.set(
+                    stKey,
+                    new Date(h.created_at).toLocaleTimeString('en-IN', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  );
+                }
+              }
+            }
+
+            let status = 'PLACED';
+            let statusLabel = 'Waiting for Confirmation';
+            let eta = 'Verification in progress';
+            let steps: Step[] = [];
+
+            if (rawStatus === 'CANCELLED' || rawStatus === 'REJECTED') {
+              status = 'CANCELLED';
+              statusLabel = 'Order Cancelled';
+              eta = o.rejection_reason ? `Reason: ${o.rejection_reason}` : 'Cancelled';
+              steps = [
                 {
-                  name: 'Suresh Kumar',
-                  fleet: 'Vardhamrit Express Fleet',
-                  rating: '4.9 ★ (1.2k deliveries)',
-                  phone: '+91 98765 43210',
-                  otp: '4921',
+                  id: 1,
+                  title: 'Order Placed',
+                  subtitle: 'Fresh estate harvest batch received',
+                  time: historyMap.get('PLACED') || 'Verified',
+                  completed: true,
+                  current: false,
                 },
                 {
-                  name: 'Ramesh Patel',
-                  fleet: 'Vardhamrit Express Fleet',
-                  rating: '4.8 ★ (890 deliveries)',
-                  phone: '+91 98123 45678',
-                  otp: '3180',
+                  id: 2,
+                  title: 'Order Cancelled',
+                  subtitle: o.rejection_reason || 'Order was cancelled',
+                  time: historyMap.get(rawStatus) || 'Cancelled',
+                  completed: false,
+                  current: true,
+                },
+                {
+                  id: 3,
+                  title: 'Out for Delivery',
+                  subtitle: 'Shipment halted',
+                  time: 'N/A',
+                  completed: false,
+                  current: false,
+                },
+                {
+                  id: 4,
+                  title: 'Delivered at Doorstep',
+                  subtitle: 'Not delivered',
+                  time: 'N/A',
+                  completed: false,
+                  current: false,
                 },
               ];
-              const rider = fallbackRiders[idx % fallbackRiders.length];
-              const addr = o.address_snapshot;
-              const addressStr = addr
-                ? `${addr.tag || 'Home'} • ${addr.line1 || addr.addressLine || ''}, ${addr.city || ''}`
-                : 'Home • Flat 402, Green Glen Layout, Bangalore';
+            } else if (rawStatus === 'DELIVERED') {
+              status = 'DELIVERED';
+              statusLabel = 'Delivered to Doorstep';
+              eta = 'Delivered Fresh';
+              steps = [
+                {
+                  id: 1,
+                  title: 'Order Placed',
+                  subtitle: 'Fresh estate harvest batch reserved',
+                  time: historyMap.get('PLACED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 2,
+                  title: 'Order Confirmed & Packed',
+                  subtitle: 'Aroma-lock technology sealed',
+                  time: historyMap.get('CONFIRMED') || historyMap.get('APPROVED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 3,
+                  title: 'Dispatched via Courier',
+                  subtitle: courierName
+                    ? `Shipped via ${courierName}${trackingNumber ? ` (${trackingNumber})` : ''}`
+                    : 'Dispatched from Siliguri Estate',
+                  time: historyMap.get('DISPATCHED') || 'Completed',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 4,
+                  title: 'Delivered at Doorstep',
+                  subtitle: 'Brisk mountain tea at your door',
+                  time: historyMap.get('DELIVERED') || 'Delivered',
+                  completed: true,
+                  current: true,
+                },
+              ];
+            } else if (rawStatus === 'DISPATCHED') {
+              status = 'DISPATCHED';
+              statusLabel = 'Out for Delivery';
+              eta = trackingNumber
+                ? `AWB: ${trackingNumber}`
+                : courierName
+                  ? `Via ${courierName}`
+                  : 'In transit to you';
+              steps = [
+                {
+                  id: 1,
+                  title: 'Order Placed',
+                  subtitle: 'Fresh estate harvest batch reserved',
+                  time: historyMap.get('PLACED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 2,
+                  title: 'Order Confirmed & Packed',
+                  subtitle: 'Aroma-lock technology sealed',
+                  time: historyMap.get('CONFIRMED') || historyMap.get('APPROVED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 3,
+                  title: 'Dispatched via Courier',
+                  subtitle: courierName
+                    ? `Shipped with ${courierName}${trackingNumber ? ` • AWB ${trackingNumber}` : ''}`
+                    : 'Shipment is on its way from our estate hub',
+                  time: historyMap.get('DISPATCHED') || 'In Transit',
+                  completed: true,
+                  current: true,
+                },
+                {
+                  id: 4,
+                  title: 'Delivered at Doorstep',
+                  subtitle: 'Brisk mountain tea at your door',
+                  time: 'Upcoming',
+                  completed: false,
+                  current: false,
+                },
+              ];
+            } else if (rawStatus === 'PACKED' || rawStatus === 'APPROVED') {
+              status = 'PACKED';
+              statusLabel = 'Packed & Ready for Dispatch';
+              eta = 'Ready for Courier Pickup';
+              steps = [
+                {
+                  id: 1,
+                  title: 'Order Placed',
+                  subtitle: 'Fresh estate harvest batch reserved',
+                  time: historyMap.get('PLACED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 2,
+                  title: 'Order Confirmed & Packed',
+                  subtitle: 'Aroma-lock technology sealed',
+                  time: historyMap.get('APPROVED') || historyMap.get('PACKED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 3,
+                  title: 'Out for Delivery',
+                  subtitle: 'Preparing for courier handover',
+                  time: 'Next',
+                  completed: false,
+                  current: true,
+                },
+                {
+                  id: 4,
+                  title: 'Delivered at Doorstep',
+                  subtitle: 'Brisk mountain tea at your door',
+                  time: 'Upcoming',
+                  completed: false,
+                  current: false,
+                },
+              ];
+            } else if (rawStatus === 'CONFIRMED') {
+              status = 'CONFIRMED';
+              statusLabel = 'Order Confirmed by Estate';
+              eta = 'Preparing for Packaging';
+              steps = [
+                {
+                  id: 1,
+                  title: 'Order Placed',
+                  subtitle: 'Fresh estate harvest batch reserved',
+                  time: historyMap.get('PLACED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 2,
+                  title: 'Order Confirmed & Packed',
+                  subtitle: 'Confirmed by estate • Packing in progress',
+                  time: historyMap.get('CONFIRMED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 3,
+                  title: 'Out for Delivery',
+                  subtitle: 'Courier partner will be assigned upon dispatch',
+                  time: 'Upcoming',
+                  completed: false,
+                  current: true,
+                },
+                {
+                  id: 4,
+                  title: 'Delivered at Doorstep',
+                  subtitle: 'Brisk mountain tea at your door',
+                  time: 'Upcoming',
+                  completed: false,
+                  current: false,
+                },
+              ];
+            } else {
+              status = 'PLACED';
+              statusLabel = 'Waiting for Confirmation';
+              eta = 'Est. ~48 hrs delivery';
+              steps = [
+                {
+                  id: 1,
+                  title: 'Order Placed',
+                  subtitle: 'Fresh estate harvest batch reserved',
+                  time: historyMap.get('PLACED') || 'Verified',
+                  completed: true,
+                  current: false,
+                },
+                {
+                  id: 2,
+                  title: 'Order Confirmation',
+                  subtitle: 'Waiting for tea estate admin to verify & confirm',
+                  time: 'In Review',
+                  completed: false,
+                  current: true,
+                },
+                {
+                  id: 3,
+                  title: 'Out for Delivery',
+                  subtitle: 'Courier partner will be assigned once confirmed',
+                  time: 'Upcoming',
+                  completed: false,
+                  current: false,
+                },
+                {
+                  id: 4,
+                  title: 'Delivered at Doorstep',
+                  subtitle: 'Brisk mountain tea at your door',
+                  time: 'Upcoming',
+                  completed: false,
+                  current: false,
+                },
+              ];
+            }
 
-              const rawStatus = String(o.order_status || o.status || 'PLACED').toUpperCase();
+            return {
+              id,
+              rawId: Number(o.id),
+              rawStatus,
+              orderNumber: id,
+              date: new Date(o.created_at).toLocaleDateString('en-IN', {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              }),
+              status,
+              statusLabel,
+              eta,
+              courierName,
+              trackingNumber,
+              invoiceNumber: o.invoice_number || null,
+              deliveryAddress: addressStr,
+              total: Number(o.total_amount || o.total),
+              paymentMethod: o.payment_method === 'ONLINE' ? 'UPI • Online' : o.payment_method === 'UPI' ? 'UPI • GoKwik' : 'Cash on Delivery',
+              paymentStatus: o.payment_status || (o.payment_method === 'COD' ? 'PENDING' : 'PAID'),
+              items: (o.items || []).map((it: any) => ({
+                id: it.id,
+                name: it.product_name,
+                variant: it.variant_label,
+                qty: it.quantity,
+                price: Number(it.unit_price),
+                imageUrl:
+                  it.product_image ||
+                  'https://images.unsplash.com/photo-1576092768241-dec231879fc3?w=300&q=80',
+              })),
+              steps,
+            };
+          });
 
-              let status = 'PLACED';
-              let statusLabel = 'Waiting for Confirmation';
-              let eta = 'Verification in progress';
-              let steps: Step[] = [];
-
-              if (rawStatus === 'CANCELLED' || rawStatus === 'REJECTED') {
-                status = 'CANCELLED';
-                statusLabel = 'Order Cancelled';
-                eta = o.rejection_reason ? `Reason: ${o.rejection_reason}` : 'Cancelled';
-                steps = [
-                  {
-                    id: 1,
-                    title: 'Order Placed',
-                    subtitle: 'Fresh estate harvest batch received',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 2,
-                    title: 'Order Cancelled',
-                    subtitle: o.rejection_reason || 'Order was cancelled or rejected by estate',
-                    time: 'Cancelled',
-                    completed: false,
-                    current: true,
-                  },
-                  {
-                    id: 3,
-                    title: 'Out for Quick Delivery',
-                    subtitle: 'Shipment halted',
-                    time: 'N/A',
-                    completed: false,
-                    current: false,
-                  },
-                  {
-                    id: 4,
-                    title: 'Delivered at Doorstep',
-                    subtitle: 'Not delivered',
-                    time: 'N/A',
-                    completed: false,
-                    current: false,
-                  },
-                ];
-              } else if (rawStatus === 'DELIVERED') {
-                status = 'DELIVERED';
-                statusLabel = 'Delivered to Doorstep';
-                eta = 'Delivered Fresh';
-                steps = [
-                  {
-                    id: 1,
-                    title: 'Order Placed',
-                    subtitle: 'Fresh estate harvest batch reserved',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 2,
-                    title: 'Order Confirmed & Packed',
-                    subtitle: 'Aroma-lock technology sealed',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 3,
-                    title: 'Out for Quick Delivery',
-                    subtitle: `Delivered by express fleet ${rider.name}`,
-                    time: 'Completed',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 4,
-                    title: 'Delivered at Doorstep',
-                    subtitle: 'Brisk mountain tea at your door',
-                    time: 'Delivered',
-                    completed: true,
-                    current: true,
-                  },
-                ];
-              } else if (rawStatus === 'DISPATCHED') {
-                status = 'DISPATCHED';
-                statusLabel = 'Out for Express Delivery';
-                eta = o.tracking_number ? `Tracking: ${o.tracking_number}` : idx === 0 ? 'Arriving in ~18 mins' : 'Arriving in ~25 mins';
-                steps = [
-                  {
-                    id: 1,
-                    title: 'Order Placed',
-                    subtitle: 'Fresh estate harvest batch reserved',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 2,
-                    title: 'Order Confirmed & Packed',
-                    subtitle: 'Aroma-lock technology sealed',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 3,
-                    title: 'Out for Quick Delivery',
-                    subtitle: `Assigned to ${rider.name}`,
-                    time: idx === 0 ? 'Est. ~18 mins' : 'Est. ~25 mins',
-                    completed: true,
-                    current: true,
-                  },
-                  {
-                    id: 4,
-                    title: 'Delivered at Doorstep',
-                    subtitle: 'Brisk mountain tea at your door',
-                    time: 'Upcoming',
-                    completed: false,
-                    current: false,
-                  },
-                ];
-              } else if (rawStatus === 'PACKED' || rawStatus === 'APPROVED') {
-                status = 'PACKED';
-                statusLabel = 'Packed & Ready for Dispatch';
-                eta = 'Ready for Courier Pickup';
-                steps = [
-                  {
-                    id: 1,
-                    title: 'Order Placed',
-                    subtitle: 'Fresh estate harvest batch reserved',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 2,
-                    title: 'Order Confirmed & Packed',
-                    subtitle: 'Aroma-lock technology sealed',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 3,
-                    title: 'Out for Quick Delivery',
-                    subtitle: 'Preparing for courier assignment',
-                    time: 'Next',
-                    completed: false,
-                    current: true,
-                  },
-                  {
-                    id: 4,
-                    title: 'Delivered at Doorstep',
-                    subtitle: 'Brisk mountain tea at your door',
-                    time: 'Upcoming',
-                    completed: false,
-                    current: false,
-                  },
-                ];
-              } else if (rawStatus === 'CONFIRMED') {
-                status = 'CONFIRMED';
-                statusLabel = 'Order Confirmed by Estate';
-                eta = 'Preparing for Packaging';
-                steps = [
-                  {
-                    id: 1,
-                    title: 'Order Placed',
-                    subtitle: 'Fresh estate harvest batch reserved',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 2,
-                    title: 'Order Confirmed & Packed',
-                    subtitle: 'Confirmed by estate • Packing in progress',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 3,
-                    title: 'Out for Quick Delivery',
-                    subtitle: 'Courier partner will be assigned upon dispatch',
-                    time: 'Upcoming',
-                    completed: false,
-                    current: true,
-                  },
-                  {
-                    id: 4,
-                    title: 'Delivered at Doorstep',
-                    subtitle: 'Brisk mountain tea at your door',
-                    time: 'Upcoming',
-                    completed: false,
-                    current: false,
-                  },
-                ];
-              } else {
-                // rawStatus === 'PLACED' (or default / pending confirmation)
-                status = 'PLACED';
-                statusLabel = 'Waiting for Confirmation';
-                eta = 'Est. ~24 hrs';
-                steps = [
-                  {
-                    id: 1,
-                    title: 'Order Placed',
-                    subtitle: 'Fresh estate harvest batch reserved',
-                    time: 'Verified',
-                    completed: true,
-                    current: false,
-                  },
-                  {
-                    id: 2,
-                    title: 'Order Confirmation',
-                    subtitle: 'Waiting for tea estate admin to verify & confirm',
-                    time: 'In Review',
-                    completed: false,
-                    current: true,
-                  },
-                  {
-                    id: 3,
-                    title: 'Out for Quick Delivery',
-                    subtitle: 'Courier partner will be assigned once confirmed',
-                    time: 'Upcoming',
-                    completed: false,
-                    current: false,
-                  },
-                  {
-                    id: 4,
-                    title: 'Delivered at Doorstep',
-                    subtitle: 'Brisk mountain tea at your door',
-                    time: 'Upcoming',
-                    completed: false,
-                    current: false,
-                  },
-                ];
-              }
-
-              return {
-                id,
-                orderNumber: id,
-                date: new Date(o.created_at).toLocaleDateString('en-IN', {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }),
-                status,
-                statusLabel,
-                eta,
-                trackingNumber: o.tracking_number || (status === 'DISPATCHED' ? `EXP-BLR-${id.replace(/\D/g, '') || '91823'}` : 'Pending assignment'),
-                deliveryAddress: addressStr,
-                total: Number(o.total_amount || o.total),
-                paymentMethod: o.payment_method === 'ONLINE' ? 'UPI • Online' : 'Cash on Delivery',
-                paymentStatus: o.payment_status || (o.payment_method === 'COD' ? 'PENDING' : 'PAID'),
-                rider,
-                items: (o.items || []).map((it: any) => ({
-                  id: it.id,
-                  name: it.product_name,
-                  variant: it.variant_label,
-                  qty: it.quantity,
-                  price: Number(it.unit_price),
-                  imageUrl:
-                    it.product_image ||
-                    'https://images.unsplash.com/photo-1576092768241-dec231879fc3?w=300&q=80',
-                })),
-                steps,
-              };
-            });
-
-          if (mapped.length > 0) {
-            setDynamicOrders(mapped);
-          } else {
-            setDynamicOrders([]);
-          }
-        } else {
-          setDynamicOrders([]);
-        }
-      } catch (e) {
-        console.warn('Error loading dynamic tracking orders:', e);
+        setDynamicOrders(mapped);
+      } else {
         setDynamicOrders([]);
-      } finally {
-        setLoading(false);
       }
+    } catch (e) {
+      console.warn('Error loading dynamic tracking orders:', e);
+      setDynamicOrders([]);
+    } finally {
+      setLoading(false);
     }
+  }, [requestedOrderIds]);
+
+  useEffect(() => {
     loadOrdersFromBackend();
 
     const handleStatusUpdated = () => {
@@ -560,9 +441,8 @@ export default function OrderTrackingScreen() {
       socket.off('order.status_updated', handleStatusUpdated);
       socket.off('order.created', handleStatusUpdated);
     };
-  }, [requestedOrderIds]);
+  }, [loadOrdersFromBackend]);
 
-  // Combine dynamic orders or use fallback mock orders
   const allOnTheWayOrders: TrackedOrder[] = useMemo(() => {
     if (dynamicOrders.length > 0) {
       if (requestedOrderIds.length > 0) {
@@ -571,22 +451,11 @@ export default function OrderTrackingScreen() {
         );
         if (matching.length > 0) return matching;
       }
-      return dynamicOrders.slice(0, 2);
+      return dynamicOrders.slice(0, 5);
     }
-
-    if (requestedOrderIds.length > 0) {
-      const matchedFallback = requestedOrderIds
-        .map((id) => FALLBACK_TRACKING_ORDERS[id])
-        .filter(Boolean);
-      if (matchedFallback.length > 0) {
-        return matchedFallback;
-      }
-    }
-
     return [];
   }, [dynamicOrders, requestedOrderIds]);
 
-  // Filter based on active tab
   const displayedOrders = useMemo(() => {
     if (activeFilterTab === 'all') return allOnTheWayOrders;
     return allOnTheWayOrders.filter((o) => o.id === activeFilterTab);
@@ -594,15 +463,57 @@ export default function OrderTrackingScreen() {
 
   const isMultiple = allOnTheWayOrders.length > 1;
 
-  const handleCallRider = (riderName: string, phone: string) => {
-    Alert.alert(
-      `Call Express Courier`,
-      `Dialing express delivery partner ${riderName} (${phone})?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Call Now', onPress: () => { } },
-      ]
-    );
+  const handleCallDispatchSupport = () => {
+    Linking.openURL(`tel:${ESTATE_DISPATCH_PHONE}`).catch(() => {
+      Alert.alert('Dispatch Support', `Please call us at ${ESTATE_DISPATCH_PHONE}`);
+    });
+  };
+
+  const handleCopyTracking = async (trackingNum: string) => {
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(trackingNum);
+      }
+      setCopiedTrackingId(trackingNum);
+      setTimeout(() => setCopiedTrackingId(null), 2000);
+    } catch {
+      Alert.alert('Tracking Number', trackingNum);
+    }
+  };
+
+  const handleDownloadInvoice = async (order: TrackedOrder) => {
+    if (!order.rawId || downloadingInvoiceId) return;
+    setDownloadingInvoiceId(order.id);
+    try {
+      await downloadAndShareInvoice(order.rawId, order.id);
+    } catch (err: any) {
+      Alert.alert(
+        'Invoice Unavailable',
+        err?.message || 'Unable to download GST invoice right now.'
+      );
+    } finally {
+      setDownloadingInvoiceId(null);
+    }
+  };
+
+  const handleConfirmCancelOrder = async () => {
+    if (!cancelModalOrder?.rawId || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelUserOrder(cancelModalOrder.rawId, cancelReason);
+      if (Platform.OS !== 'web') {
+        try {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        } catch {}
+      }
+      setCancelModalOrder(null);
+      await loadOrdersFromBackend();
+      Alert.alert('Order Cancelled', 'Your order has been cancelled successfully.');
+    } catch (err: any) {
+      Alert.alert('Cannot Cancel Order', err?.message || 'Unable to cancel this order.');
+    } finally {
+      setCancelling(false);
+    }
   };
 
   return (
@@ -917,33 +828,46 @@ export default function OrderTrackingScreen() {
                     </Text>
                   </View>
 
-                  {/* Courier / Rider Card OR Status Notice Card */}
+                  {/* Real Courier / Tracking Card OR Status Notice Card */}
                   {order.status === 'DISPATCHED' ? (
                     <View style={[styles.riderBox, isTablet && { padding: 14, borderRadius: 14 }]}>
                       <View style={[styles.riderAvatar, isTablet && { width: 48, height: 48, borderRadius: 24 }]}>
-                        <Icon name="user" size={isTablet ? 24 : 20} color={theme.colors.primary} />
+                        <Icon name="truck" size={isTablet ? 24 : 20} color={theme.colors.primary} />
                       </View>
                       <View style={{ flex: 1, marginLeft: 12 }}>
                         <View style={styles.riderNameLine}>
                           <Text style={[styles.riderNameText, isTablet && { fontSize: 15.5 }]}>
-                            {order.rider.name}
+                            {order.courierName || 'Vardhamrit Express Courier'}
                           </Text>
-                          <View style={[styles.otpPill, isTablet && { paddingHorizontal: 9, paddingVertical: 3 }]}>
-                            <Text style={[styles.otpPillText, isTablet && { fontSize: 12.5 }]}>
-                              OTP: {order.rider.otp}
-                            </Text>
-                          </View>
                         </View>
-                        <Text style={[styles.riderFleetText, isTablet && { fontSize: 13, marginTop: 3 }]}>
-                          {order.rider.fleet} • {order.rider.rating}
-                        </Text>
+                        {order.trackingNumber ? (
+                          <TouchableOpacity
+                            activeOpacity={0.7}
+                            onPress={() => handleCopyTracking(order.trackingNumber!)}
+                            style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}
+                          >
+                            <Text style={[styles.riderFleetText, { marginTop: 0, fontWeight: '600', color: theme.colors.primary }, isTablet && { fontSize: 13 }]}>
+                              AWB: {order.trackingNumber}
+                            </Text>
+                            <Icon
+                              name={copiedTrackingId === order.trackingNumber ? 'check' : 'copy'}
+                              size={12}
+                              color={theme.colors.primary}
+                            />
+                            {copiedTrackingId === order.trackingNumber && (
+                              <Text style={{ fontSize: 10, color: '#059669', fontWeight: '700' }}>Copied</Text>
+                            )}
+                          </TouchableOpacity>
+                        ) : (
+                          <Text style={[styles.riderFleetText, isTablet && { fontSize: 13, marginTop: 3 }]}>
+                            Dispatched from Siliguri Estate Hub
+                          </Text>
+                        )}
                       </View>
 
                       <TouchableOpacity
                         activeOpacity={0.8}
-                        onPress={() =>
-                          handleCallRider(order.rider.name, order.rider.phone)
-                        }
+                        onPress={handleCallDispatchSupport}
                         style={[styles.callRiderButton, isTablet && { width: 44, height: 44, borderRadius: 22 }]}
                       >
                         <Icon name="phone" size={isTablet ? 20 : 16} color="#FFFFFF" />
@@ -1054,6 +978,69 @@ export default function OrderTrackingScreen() {
                       })}
                     </View>
                   </View>
+
+                  {/* Order Actions: GST Invoice & Cancel Order */}
+                  {(order.rawId && (['CONFIRMED', 'PACKED', 'DISPATCHED', 'DELIVERED'].includes(order.status) || ['PLACED', 'CONFIRMED', 'APPROVED'].includes(order.rawStatus))) && (
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      {['CONFIRMED', 'PACKED', 'DISPATCHED', 'DELIVERED'].includes(order.status) && (
+                        <TouchableOpacity
+                          activeOpacity={0.8}
+                          disabled={downloadingInvoiceId === order.id}
+                          onPress={() => handleDownloadInvoice(order)}
+                          style={{
+                            flex: 1,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                            backgroundColor: '#ECFDF5',
+                            borderWidth: 1,
+                            borderColor: '#A7F3D0',
+                            borderRadius: 12,
+                            paddingVertical: 10,
+                          }}
+                        >
+                          {downloadingInvoiceId === order.id ? (
+                            <ActivityIndicator size="small" color={theme.colors.primary} />
+                          ) : (
+                            <>
+                              <Icon name="receipt" size={14} color={theme.colors.primary} />
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: theme.colors.primary }}>
+                                Download GST Invoice
+                              </Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      )}
+
+                      {['PLACED', 'CONFIRMED', 'APPROVED'].includes(order.rawStatus) && (
+                        <TouchableOpacity
+                          activeOpacity={0.8}
+                          onPress={() => {
+                            setCancelReason('Ordered by mistake');
+                            setCancelModalOrder(order);
+                          }}
+                          style={{
+                            flex: 1,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                            backgroundColor: '#FEF2F2',
+                            borderWidth: 1,
+                            borderColor: '#FECACA',
+                            borderRadius: 12,
+                            paddingVertical: 10,
+                          }}
+                        >
+                          <Icon name="x" size={14} color="#DC2626" />
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#DC2626' }}>
+                            Cancel Order
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
                 </View>
               );
             })}
@@ -1062,11 +1049,10 @@ export default function OrderTrackingScreen() {
             <TouchableOpacity
               activeOpacity={0.8}
               onPress={() =>
-                Alert.alert(
-                  'Tea Delivery Support',
-                  'Our 24/7 Sommelier Concierge is available for real-time delivery assistance.',
-                  [{ text: 'Close' }, { text: 'Live Chat', onPress: () => { } }]
-                )
+                router.push({
+                  pathname: '/support',
+                  params: { orderId: displayedOrders[0]?.id },
+                })
               }
               style={[styles.helpCard, isTablet && { padding: 18, borderRadius: 16 }]}
             >
@@ -1095,6 +1081,72 @@ export default function OrderTrackingScreen() {
           </ScrollView>
         )}
       </View>
+
+      {/* Cancel Order Confirmation Modal */}
+      <Modal
+        visible={!!cancelModalOrder}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !cancelling && setCancelModalOrder(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 }}>
+          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 18, padding: 18, maxWidth: 460, width: '100%', alignSelf: 'center' }}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: theme.colors.textPrimary, marginBottom: 6 }}>
+              Cancel Order #{cancelModalOrder?.id}
+            </Text>
+            <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, marginBottom: 12, lineHeight: 18 }}>
+              If you paid online, a refund will be automatically initiated back to your payment source.
+            </Text>
+            <TextInput
+              value={cancelReason}
+              onChangeText={setCancelReason}
+              placeholder="Reason for cancellation"
+              placeholderTextColor="#9CA3AF"
+              style={{
+                borderWidth: 1,
+                borderColor: '#E5E7EB',
+                borderRadius: 10,
+                padding: 10,
+                fontSize: 12.5,
+                color: theme.colors.textPrimary,
+                marginBottom: 14,
+              }}
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                disabled={cancelling}
+                onPress={() => setCancelModalOrder(null)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: 10,
+                  backgroundColor: '#F3F4F6',
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '700', color: theme.colors.textPrimary }}>Keep Order</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={cancelling}
+                onPress={handleConfirmCancelOrder}
+                style={{
+                  flex: 1,
+                  paddingVertical: 11,
+                  borderRadius: 10,
+                  backgroundColor: '#DC2626',
+                  alignItems: 'center',
+                }}
+              >
+                {cancelling ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Confirm Cancel</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </>
   );
 }

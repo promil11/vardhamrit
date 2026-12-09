@@ -39,11 +39,13 @@ export interface CreateOrderParams {
   coinsToRedeem?: number;
   items?: Array<{ variantId: number; quantity: number }>;
   initialPaymentStatus?: 'PENDING' | 'PAID';
+  existingConnection?: PoolConnection;
 }
 
 export async function createOrder(params: CreateOrderParams) {
-  const { userId, addressId, address: directAddress, paymentMethod, couponCode, items: directItems } = params;
-  const connection = await pool.getConnection();
+  const { userId, addressId, address: directAddress, paymentMethod, couponCode, items: directItems, existingConnection } = params;
+  const manageTransaction = !existingConnection;
+  const connection = existingConnection || (await pool.getConnection());
 
   try {
     // 1. Fetch or resolve delivery address snapshot
@@ -101,12 +103,13 @@ export async function createOrder(params: CreateOrderParams) {
       cartItems = dbCart;
     }
 
-    // Fallback item if testing empty checkout
     if (cartItems.length === 0) {
-      cartItems = [{ variant_id: 1, quantity: 1 }];
+      throw new AppError('Your cart is empty. Please add at least one item before placing an order.', 400);
     }
 
-    await connection.beginTransaction();
+    if (manageTransaction) {
+      await connection.beginTransaction();
+    }
 
     // 3. Lock variant rows for update to prevent race conditions and overselling
     const variantIds = cartItems.map((c) => c.variant_id);
@@ -143,6 +146,12 @@ export async function createOrder(params: CreateOrderParams) {
       const variant = variantMap.get(cartItem.variant_id);
       if (!variant) {
         throw new AppError(`Variant ID ${cartItem.variant_id} is no longer available`, 400);
+      }
+      if (Number(variant.stock_quantity) < Number(cartItem.quantity)) {
+        throw new AppError(
+          `Insufficient stock for ${variant.product_name} (${variant.label}). Available: ${variant.stock_quantity}`,
+          400
+        );
       }
 
       let itemPrice = Number(variant.price);
@@ -232,12 +241,18 @@ export async function createOrder(params: CreateOrderParams) {
       total,
     };
 
-    // 7. Decrement stock atomically
+    // 7. Decrement stock atomically (never oversell)
     for (const item of orderItemsData) {
-      await connection.query(
-        'UPDATE product_variants SET stock_quantity = GREATEST(0, stock_quantity - ?) WHERE id = ?',
-        [item.quantity, item.variantId]
+      const [stockUpdate]: any = await connection.query(
+        'UPDATE product_variants SET stock_quantity = stock_quantity - ? WHERE id = ? AND stock_quantity >= ?',
+        [item.quantity, item.variantId, item.quantity]
       );
+      if (!stockUpdate?.affectedRows) {
+        throw new AppError(
+          `Insufficient stock for ${item.productName} (${item.variantLabel}). Please update your cart.`,
+          400
+        );
+      }
     }
 
     // 8. Generate order number
@@ -343,33 +358,41 @@ export async function createOrder(params: CreateOrderParams) {
     // 13. Clear user's cart if any in DB
     await connection.query('DELETE FROM cart_items WHERE user_id = ?', [userId]);
 
-    await connection.commit();
+    if (manageTransaction) {
+      await connection.commit();
+    }
 
-    const createdOrder = await getOrderById(orderId, userId);
+    const createdOrder = await getOrderById(orderId, userId, manageTransaction ? undefined : connection);
 
-    // 13b. Automatically dispatch WhatsApp Order Confirmation to customer
-    dispatchOrderWhatsAppNotification(createdOrder, 'PLACED').catch((err) =>
-      console.warn('[OrderService] WhatsApp order alert warning:', err)
-    );
+    const dispatchPostCommitEvents = () => {
+      // Automatically dispatch WhatsApp Order Confirmation to customer
+      dispatchOrderWhatsAppNotification(createdOrder, 'PLACED').catch((err) =>
+        console.warn('[OrderService] WhatsApp order alert warning:', err)
+      );
 
-    // 14. Emit real-time alert to Admin Panel & Visitor Panel
-    if (io) {
-      io.emit('order.created', {
-        orderId,
-        orderNumber,
-        userId,
-        total: totals.total,
-        paymentMethod,
-        itemCount: orderItemsData.length,
-        order: createdOrder,
-        createdAt: new Date().toISOString(),
-      });
-      io.emit('user.coins_updated', {
-        userId,
-        coinsBalance: finalBalance,
-        coinsRedeemed,
-        coinsEarned: earnedCashback,
-      });
+      // Emit real-time alert to Admin Panel & Visitor Panel
+      if (io) {
+        io.emit('order.created', {
+          orderId,
+          orderNumber,
+          userId,
+          total: totals.total,
+          paymentMethod,
+          itemCount: orderItemsData.length,
+          order: createdOrder,
+          createdAt: new Date().toISOString(),
+        });
+        io.emit('user.coins_updated', {
+          userId,
+          coinsBalance: finalBalance,
+          coinsRedeemed,
+          coinsEarned: earnedCashback,
+        });
+      }
+    };
+
+    if (manageTransaction) {
+      dispatchPostCommitEvents();
     }
 
     return {
@@ -381,16 +404,22 @@ export async function createOrder(params: CreateOrderParams) {
       coins_discount: coinsDiscount,
       coins_earned: earnedCashback,
       coins_balance: finalBalance,
+      ...(manageTransaction ? {} : { dispatchPostCommitEvents }),
     };
   } catch (err) {
-    await connection.rollback();
+    if (manageTransaction) {
+      await connection.rollback();
+    }
     throw err;
   } finally {
-    connection.release();
+    if (manageTransaction) {
+      connection.release();
+    }
   }
 }
 
-export async function getOrderById(orderId: number, userId?: number) {
+export async function getOrderById(orderId: number, userId?: number, dbConn?: PoolConnection) {
+  const db = dbConn || pool;
   let query = `
     SELECT o.*, c.code as coupon_code, u.name as customer_name, u.email as customer_email, u.phone as customer_phone
     FROM orders o
@@ -405,7 +434,7 @@ export async function getOrderById(orderId: number, userId?: number) {
     params.push(userId);
   }
 
-  const [orders]: any = await pool.query(query, params);
+  const [orders]: any = await db.query(query, params);
   if (orders.length === 0) {
     throw new AppError('Order not found', 404);
   }
@@ -418,7 +447,7 @@ export async function getOrderById(orderId: number, userId?: number) {
   }
 
   // Get items
-  const [items]: any = await pool.query(
+  const [items]: any = await db.query(
     `SELECT oi.*, COALESCE(oi.product_image_url, (SELECT image_url FROM product_images WHERE product_id = oi.product_id LIMIT 1)) as product_image
      FROM order_items oi
      WHERE oi.order_id = ?`,
@@ -430,21 +459,21 @@ export async function getOrderById(orderId: number, userId?: number) {
   }));
 
   // Get status history
-  const [history]: any = await pool.query(
+  const [history]: any = await db.query(
     'SELECT * FROM order_status_history WHERE order_id = ? ORDER BY created_at ASC',
     [orderId]
   );
   order.status_history = history;
 
   // Get payments
-  const [payments]: any = await pool.query(
+  const [payments]: any = await db.query(
     'SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC',
     [orderId]
   );
   order.payments = payments;
 
   // Get review if submitted
-  const [existingReviews]: any = await pool.query(
+  const [existingReviews]: any = await db.query(
     'SELECT id, rating, title, comment, created_at FROM reviews WHERE order_id = ? AND deleted_at IS NULL LIMIT 1',
     [orderId]
   );
@@ -452,7 +481,7 @@ export async function getOrderById(orderId: number, userId?: number) {
   order.review = existingReviews[0] || null;
 
   // Check scratch card claimed status from coin_transactions
-  const [orderClaim]: any = await pool.query(
+  const [orderClaim]: any = await db.query(
     `SELECT order_id, description, amount, created_at 
      FROM coin_transactions 
      WHERE (order_id = ? OR description LIKE ?) AND transaction_type = 'ORDER_EARNED' 
@@ -592,15 +621,15 @@ export async function cancelOrder(orderId: number, userId: number, reason?: stri
     for (const item of items) {
       if (item.variant_id) {
         await connection.query(
-          'UPDATE product_variants SET stock_quantity = stock_quantity + ?, stock = stock + ? WHERE id = ?',
-          [item.quantity, item.quantity, item.variant_id]
+          'UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?',
+          [item.quantity, item.variant_id]
         );
       }
     }
 
-    // Update order status
+    // Update order status (note: `status` is a virtual generated column mirroring `order_status`)
     await connection.query(
-      'UPDATE orders SET order_status = "CANCELLED", status = "CANCELLED", payment_status = IF(payment_status = "PAID", "REFUNDED", "FAILED") WHERE id = ?',
+      'UPDATE orders SET order_status = "CANCELLED", payment_status = IF(payment_status = "PAID", "REFUNDED", "FAILED") WHERE id = ?',
       [orderId]
     );
 

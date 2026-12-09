@@ -183,8 +183,16 @@ export async function verifyPayment(
 }
 
 export async function processWebhook(rawBody: Buffer | string, signature: string) {
-  // If not mock mode and signature present, verify webhook signature
-  if (!RAZORPAY_CONFIG.isMockMode && signature) {
+  // In live mode, require and verify the Razorpay webhook signature
+  if (!RAZORPAY_CONFIG.isMockMode) {
+    if (!signature) {
+      throw new AppError('Missing webhook signature', 400);
+    }
+    const isValid = verifyWebhookSignature(rawBody, signature);
+    if (!isValid) {
+      throw new AppError('Invalid webhook signature', 400);
+    }
+  } else if (signature) {
     const isValid = verifyWebhookSignature(rawBody, signature);
     if (!isValid) {
       throw new AppError('Invalid webhook signature', 400);

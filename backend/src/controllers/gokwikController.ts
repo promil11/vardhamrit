@@ -9,6 +9,8 @@ import {
   processGokwikWebhook,
 } from '../services/gokwikService';
 import { sendSuccess } from '../utils/response';
+import { GOKWIK_CONFIG } from '../config/gokwik';
+import { AppError } from '../middleware/errorHandler';
 
 export const createSessionSchema = z.object({
   address: z.any().optional(),
@@ -68,6 +70,10 @@ export async function handleGetSessionStatus(req: Request, res: Response, next: 
 
 export async function handleSimulateSessionPaymentSuccess(req: Request, res: Response, next: NextFunction) {
   try {
+    if (process.env.NODE_ENV === 'production' || GOKWIK_CONFIG.env === 'production') {
+      return next(new AppError('Payment simulation is disabled in production', 403));
+    }
+
     const userId = req.user!.userId;
     const { sessionId } = req.body;
 

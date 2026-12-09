@@ -123,6 +123,8 @@ function NavigationGate() {
       <Stack.Screen name="order-tracking" options={{ headerShown: false }} />
       <Stack.Screen name="rewards" options={{ headerShown: false }} />
       <Stack.Screen name="stock-alerts" options={{ headerShown: false }} />
+      <Stack.Screen name="support" options={{ headerShown: false }} />
+      <Stack.Screen name="legal" options={{ headerShown: false }} />
     </Stack>
   );
 }

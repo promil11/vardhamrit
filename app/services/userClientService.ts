@@ -222,3 +222,23 @@ export async function claimScratchCardReward(params: {
     return { success: false };
   }
 }
+
+export async function deleteUserAccount(): Promise<{ success: boolean; message?: string }> {
+  try {
+    const res = await api.delete('/api/v1/user/account');
+    if (res.data?.success) {
+      return {
+        success: true,
+        message: res.data?.message || 'Account deleted successfully',
+      };
+    }
+    throw new Error(res.data?.error || 'Failed to delete account');
+  } catch (err: any) {
+    const msg =
+      err?.response?.data?.error ||
+      err?.response?.data?.message ||
+      err?.message ||
+      'Unable to delete account right now.';
+    throw new Error(msg);
+  }
+}

@@ -518,3 +518,80 @@ export async function updateUserProfile(req: Request, res: Response, next: NextF
     return next(err);
   }
 }
+
+/**
+ * DELETE /api/v1/user/account
+ * Permanently deletes/anonymizes the authenticated customer's account & PII
+ * while preserving statutory order and invoice audit records.
+ */
+export async function deleteAccount(req: Request, res: Response, next: NextFunction) {
+  try {
+    const userId = req.user?.userId || (req as any).user?.id;
+    if (!userId) {
+      return sendError(res, 'Authentication required', 401);
+    }
+
+    if (req.user?.role === 'admin') {
+      return sendError(res, 'Admin accounts cannot be self-deleted from the customer endpoint.', 403);
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+
+      const [rows]: any = await connection.query(
+        'SELECT id, email, phone, deleted_at FROM users WHERE id = ? FOR UPDATE',
+        [userId]
+      );
+
+      if (rows.length === 0) {
+        await connection.rollback();
+        return sendError(res, 'Account not found', 404);
+      }
+
+      const target = rows[0];
+      if (target.deleted_at) {
+        await connection.commit();
+        return sendSuccess(res, { deleted: true }, 'Account already deleted');
+      }
+
+      // Clear personal operational data
+      await connection.query('DELETE FROM cart_items WHERE user_id = ?', [userId]);
+      await connection.query('DELETE FROM addresses WHERE user_id = ?', [userId]);
+      await connection.query('DELETE FROM wishlists WHERE user_id = ?', [userId]);
+      await connection.query('DELETE FROM notifications WHERE user_id = ?', [userId]);
+
+      try {
+        await connection.query('DELETE FROM stock_subscriptions WHERE user_id = ?', [userId]);
+      } catch {
+        // Ignore if table not present
+      }
+
+      const anonymizedReferral = `DEL${userId}_${Date.now().toString(36).toUpperCase()}`;
+      await connection.query(
+        `UPDATE users
+         SET name = 'Deleted User',
+             email = NULL,
+             phone = NULL,
+             push_token = NULL,
+             avatar_url = NULL,
+             status = 'suspended',
+             referral_code = ?,
+             deleted_at = NOW()
+         WHERE id = ?`,
+        [anonymizedReferral, userId]
+      );
+
+      await connection.commit();
+
+      return sendSuccess(res, { deleted: true }, 'Your account and personal data have been permanently deleted.');
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+  } catch (err) {
+    return next(err);
+  }
+}

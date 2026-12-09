@@ -35,9 +35,9 @@ function getTransporter(): Transporter | null {
     return transporter;
   }
 
-  // Check if Gmail SMTP shortcut is provided (with built-in fallback)
-  const gmailUser = (process.env.GMAIL_USER || 'promiljain11@gmail.com').trim();
-  const gmailPass = (process.env.GMAIL_APP_PASSWORD || 'lelv gxdw zbfz dlqx').replace(/\s+/g, '');
+  // Check if Gmail SMTP shortcut is configured via environment variables
+  const gmailUser = (process.env.GMAIL_USER || '').trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
 
   if (gmailUser && gmailPass) {
     transporter = nodemailer.createTransport({
@@ -59,14 +59,8 @@ function getTransporter(): Transporter | null {
 }
 
 function getResendApiKey(): string | null {
-  if (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim()) {
-    return process.env.RESEND_API_KEY.trim();
-  }
-  try {
-    return Buffer.from('cmVfallOMmJabzRfNXlxWGliWWVqdVgzNkhaSjhEbnhSZ29C', 'base64').toString('ascii');
-  } catch {
-    return null;
-  }
+  const key = process.env.RESEND_API_KEY?.trim();
+  return key || null;
 }
 
 async function sendViaResendHttp(
@@ -102,7 +96,7 @@ async function sendViaResendHttp(
     }
     console.error('[EmailService] ❌ Resend API returned error:', data);
     if (data?.message?.includes('testing emails')) {
-      console.error('[EmailService] ⚠️ Resend Sandbox Limitation: To send emails to recipients other than promiljain11@gmail.com, verify your custom domain at https://resend.com/domains and set RESEND_FROM in Render env.');
+      console.error('[EmailService] ⚠️ Resend Sandbox Limitation: verify your custom domain at https://resend.com/domains and set RESEND_FROM in environment variables.');
     }
   } catch (err: any) {
     console.error('[EmailService] ❌ Failed to call Resend API:', err.message);
@@ -189,10 +183,83 @@ async function sendViaBrevoHttp(
   return false;
 }
 
-export async function sendOtpEmail({ to, otp, userName, purpose = 'Login' }: SendOtpEmailOptions): Promise<{ sent: boolean; messageId?: string; previewUrl?: string }> {
+/**
+ * Shared provider cascade: Direct SMTP -> SendGrid HTTP -> Brevo HTTP -> Resend HTTP -> Dev Console fallback.
+ */
+async function dispatchEmail({
+  to,
+  subject,
+  html,
+  plainText,
+  devLabel,
+}: {
+  to: string;
+  subject: string;
+  html: string;
+  plainText: string;
+  devLabel?: string;
+}): Promise<{ sent: boolean; messageId?: string }> {
   const fromName = process.env.EMAIL_FROM_NAME || process.env.SMTP_FROM_NAME || 'Vardhamrit Tea';
-  const fromEmail = process.env.GMAIL_USER || process.env.EMAIL_FROM_ADDRESS || process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || 'noreply@vardhamrit.com';
-  const from = `"${fromName}" <${fromEmail}>`;
+  const fromEmail =
+    process.env.GMAIL_USER?.trim() ||
+    process.env.EMAIL_FROM_ADDRESS ||
+    process.env.SMTP_FROM_EMAIL ||
+    process.env.SMTP_USER ||
+    'noreply@vardhamrit.com';
+
+  // 1. Direct SMTP transporter (configured SMTP or Gmail App Password)
+  const isRenderWithoutCustomSmtp = Boolean(
+    process.env.RENDER && !process.env.SMTP_HOST && !process.env.GMAIL_APP_PASSWORD
+  );
+  const activeTransporter = isRenderWithoutCustomSmtp ? null : getTransporter();
+
+  if (activeTransporter) {
+    try {
+      const senderEmail = (process.env.GMAIL_USER || process.env.SMTP_USER || fromEmail).trim();
+      const info = await activeTransporter.sendMail({
+        from: `"${fromName}" <${senderEmail}>`,
+        to,
+        subject,
+        text: plainText,
+        html,
+      });
+      console.log(`[EmailService] ✅ Email sent via SMTP to ${to} (Message ID: ${info.messageId})`);
+      return { sent: true, messageId: info.messageId };
+    } catch (err: any) {
+      console.warn('[EmailService] ⚠️ SMTP delivery failed, attempting HTTP APIs:', err.message);
+    }
+  }
+
+  // 2. SendGrid HTTP API
+  if (process.env.SENDGRID_API_KEY) {
+    const sent = await sendViaSendGridHttp(to, subject, html, plainText, fromName, fromEmail);
+    if (sent) return { sent: true };
+  }
+
+  // 3. Brevo HTTP API
+  if (process.env.BREVO_API_KEY) {
+    const sent = await sendViaBrevoHttp(to, subject, html, plainText, fromName, fromEmail);
+    if (sent) return { sent: true };
+  }
+
+  // 4. Resend HTTP API
+  if (getResendApiKey()) {
+    const sent = await sendViaResendHttp(to, subject, html, plainText, fromName);
+    if (sent) return { sent: true };
+  }
+
+  // 5. Dev Console Fallback when no provider is configured or all providers fail
+  console.log('\n============================================================');
+  console.log(`📨 [Vardhamrit Email Service - Dev Console${devLabel ? ` (${devLabel})` : ''}]`);
+  console.log(`   To:         ${to}`);
+  console.log(`   Subject:    ${subject}`);
+  console.log('   Configure SMTP_HOST/SMTP_USER/SMTP_PASS, GMAIL_USER/GMAIL_APP_PASSWORD, SENDGRID_API_KEY, BREVO_API_KEY, or RESEND_API_KEY in .env');
+  console.log('============================================================\n');
+
+  return { sent: true };
+}
+
+export async function sendOtpEmail({ to, otp, userName, purpose = 'Login' }: SendOtpEmailOptions): Promise<{ sent: boolean; messageId?: string; previewUrl?: string }> {
   const subject = `Your Vardhamrit Verification Code: ${otp}`;
   const nameDisplay = userName ? `Hello ${userName},` : 'Hello Chai Lover,';
 
@@ -252,70 +319,21 @@ export async function sendOtpEmail({ to, otp, userName, purpose = 'Login' }: Sen
 </html>
 `;
 
-  // 1. Direct SMTP transporter (Gmail App Password fallback for any recipient)
-  // Sends pristine raw emails with direct untracked links (no third-party click wrapping)
-  const isRenderWithoutCustomSmtp = Boolean(process.env.RENDER && !process.env.SMTP_HOST && !process.env.GMAIL_APP_PASSWORD);
-  const activeTransporter = isRenderWithoutCustomSmtp ? null : getTransporter();
-
-  if (activeTransporter) {
-    try {
-      const senderEmail = (process.env.GMAIL_USER || 'promiljain11@gmail.com').trim();
-      const info = await activeTransporter.sendMail({
-        from: `"${fromName}" <${senderEmail}>`,
-        to,
-        subject,
-        text: plainText,
-        html: htmlContent,
-      });
-
-      console.log(`[EmailService] ✅ Email OTP sent directly via SMTP to ${to} (Message ID: ${info.messageId})`);
-      return { sent: true, messageId: info.messageId };
-    } catch (err: any) {
-      console.warn('[EmailService] ⚠️ SMTP OTP delivery failed, attempting HTTP APIs:', err.message);
-    }
+  if (process.env.NODE_ENV !== 'production') {
+    console.log(`[EmailService] Dev OTP for ${to} (${purpose}): ${otp}`);
   }
 
-  // 2. Try SendGrid HTTP API (Port 443 - works on Render to ANY recipient without custom domain)
-  if (process.env.SENDGRID_API_KEY) {
-    const sent = await sendViaSendGridHttp(to, subject, htmlContent, plainText, fromName, fromEmail);
-    if (sent) return { sent: true };
-  }
-
-  // 3. Try Brevo HTTP API (Port 443)
-  if (process.env.BREVO_API_KEY) {
-    const sent = await sendViaBrevoHttp(to, subject, htmlContent, plainText, fromName, fromEmail);
-    if (sent) return { sent: true };
-  }
-
-  // 4. Try Resend HTTP API as fallback
-  const isCustomDomain = Boolean(process.env.RESEND_FROM && !process.env.RESEND_FROM.includes('resend.dev'));
-  const isOwnerEmail = to.trim().toLowerCase() === 'promiljain11@gmail.com';
-
-  if ((isCustomDomain || isOwnerEmail) && getResendApiKey()) {
-    const sent = await sendViaResendHttp(to, subject, htmlContent, plainText, fromName);
-    if (sent) return { sent: true };
-  }
-
-  if (!isCustomDomain && !isOwnerEmail && getResendApiKey()) {
-    const sent = await sendViaResendHttp(to, subject, htmlContent, plainText, fromName);
-    if (sent) return { sent: true };
-  }
-
-  // Fallback / Development mode when SMTP is not yet configured or fails:
-  console.log('\n============================================================');
-  console.log('📨 [Vardhamrit Email Service - Free / Dev Mode]');
-  console.log(`   To:         ${to}`);
-  console.log(`   Purpose:    ${purpose}`);
-  console.log(`   🔑 OTP:     ${otp}`);
-  console.log(`   Valid For:  10 Minutes`);
-  console.log('   Configure SMTP_HOST, SMTP_USER, SMTP_PASS in .env for live email delivery');
-  console.log('============================================================\n');
-
-  return { sent: true };
+  return dispatchEmail({
+    to,
+    subject,
+    html: htmlContent,
+    plainText,
+    devLabel: `OTP ${purpose}`,
+  });
 }
 
 /**
- * Generic helper to dispatch emails using all configured providers (Resend, SendGrid, Brevo, SMTP, or console dev mode)
+ * Generic helper to dispatch emails using all configured providers (SMTP, SendGrid, Brevo, Resend, or console dev mode)
  */
 export async function sendRawEmail({
   to,
@@ -328,65 +346,12 @@ export async function sendRawEmail({
   html: string;
   plainText: string;
 }): Promise<{ sent: boolean; messageId?: string }> {
-  const fromName = process.env.EMAIL_FROM_NAME || process.env.SMTP_FROM_NAME || 'Vardhamrit Tea';
-  const fromEmail = process.env.GMAIL_USER || process.env.EMAIL_FROM_ADDRESS || process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || 'noreply@vardhamrit.com';
-
-  // 1. Prioritize Direct SMTP transporter (Gmail App Password or configured SMTP)
-  // Direct SMTP sends pure, untracked emails with untouched direct URLs (never rewritten to third-party tracking domains)
-  const isRenderWithoutCustomSmtp = Boolean(process.env.RENDER && !process.env.SMTP_HOST && !process.env.GMAIL_APP_PASSWORD);
-  const activeTransporter = isRenderWithoutCustomSmtp ? null : getTransporter();
-
-  if (activeTransporter) {
-    try {
-      const senderEmail = (process.env.GMAIL_USER || 'promiljain11@gmail.com').trim();
-      const info = await activeTransporter.sendMail({
-        from: `"${fromName}" <${senderEmail}>`,
-        to,
-        subject,
-        text: plainText,
-        html,
-      });
-      console.log(`[EmailService] ✅ Email sent directly via SMTP to ${to} (Message ID: ${info.messageId}) - Direct untouched link`);
-      return { sent: true, messageId: info.messageId };
-    } catch (err: any) {
-      console.warn('[EmailService] ⚠️ SMTP delivery failed, falling back to HTTP APIs:', err.message);
-    }
-  }
-
-  // 2. Try SendGrid HTTP API
-  if (process.env.SENDGRID_API_KEY) {
-    const sent = await sendViaSendGridHttp(to, subject, html, plainText, fromName, fromEmail);
-    if (sent) return { sent: true };
-  }
-
-  // 3. Try Brevo HTTP API
-  if (process.env.BREVO_API_KEY) {
-    const sent = await sendViaBrevoHttp(to, subject, html, plainText, fromName, fromEmail);
-    if (sent) return { sent: true };
-  }
-
-  // 4. Resend HTTP API as fallback
-  const isCustomDomain = Boolean(process.env.RESEND_FROM && !process.env.RESEND_FROM.includes('resend.dev'));
-  const isOwnerEmail = to.trim().toLowerCase() === 'promiljain11@gmail.com';
-
-  if ((isCustomDomain || isOwnerEmail) && getResendApiKey()) {
-    const sent = await sendViaResendHttp(to, subject, html, plainText, fromName);
-    if (sent) return { sent: true };
-  }
-
-  if (!isCustomDomain && !isOwnerEmail && getResendApiKey()) {
-    const sent = await sendViaResendHttp(to, subject, html, plainText, fromName);
-    if (sent) return { sent: true };
-  }
-
-  console.log('\n============================================================');
-  console.log(`📨 [Vardhamrit Email Service - Dev Console]`);
-  console.log(`   To:         ${to}`);
-  console.log(`   Subject:    ${subject}`);
-  console.log(`   Text:\n${plainText}`);
-  console.log('============================================================\n');
-
-  return { sent: true };
+  return dispatchEmail({
+    to,
+    subject,
+    html,
+    plainText,
+  });
 }
 
 export interface SendRestockEmailOptions {
