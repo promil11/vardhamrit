@@ -44,6 +44,16 @@
     touch-action: manipulation !important;
   }
 
+  input::placeholder,
+  textarea::placeholder,
+  .css-textinput-11aywtz::placeholder,
+  .css-11aywtz::placeholder {
+    font-size: inherit !important;
+    font-weight: 400 !important;
+    color: #9CA3AF !important;
+    opacity: 1 !important;
+  }
+
   /* Prevent double-tap to zoom on interactive elements */
   input, textarea, select, button, [role="button"], a {
     touch-action: manipulation !important;

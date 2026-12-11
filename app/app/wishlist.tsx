@@ -47,7 +47,7 @@ const FILTER_TABS: FilterTab[] = [
 
 export default function WishlistScreen() {
   const router = useRouter();
-  const { gridItemWidth } = useResponsive();
+  const { isTablet, isLargeTablet, gridItemWidth, productCardWidth } = useResponsive();
   const { wishlistIds, clearWishlist, loadWishlist } = useWishlistStore();
   const { addItem, items: cartItems } = useCartStore();
 
@@ -612,8 +612,8 @@ export default function WishlistScreen() {
             {totalCount > 0 ? (
               <>
                 {/* SAVINGS & ACTIONS HERO CARD */}
-                <View style={styles.heroSummaryCard}>
-                  <View style={styles.heroSummaryTop}>
+                <View style={[styles.heroSummaryCard, isTablet && styles.heroSummaryCardTablet]}>
+                  <View style={[styles.heroSummaryTop, isTablet && styles.heroSummaryTopTablet]}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.heroSummaryLabel}>ESTIMATED VALUE</Text>
                       <View style={styles.heroPriceRow}>
@@ -638,7 +638,7 @@ export default function WishlistScreen() {
                   </View>
 
                   {/* Dual Action Buttons */}
-                  <View style={styles.heroActionsRow}>
+                  <View style={[styles.heroActionsRow, isTablet && styles.heroActionsRowTablet]}>
                     <TouchableOpacity
                       activeOpacity={0.88}
                       onPress={handleAddAllToCart}
@@ -690,13 +690,13 @@ export default function WishlistScreen() {
                     ))}
                   </View>
                 ) : (
-                  <View style={styles.productsList}>
+                  <View style={[styles.productsList, isLargeTablet && styles.productsListLarge]}>
                     {displayedProducts.map((product) => (
                       <ProductCard
                         key={product.id}
                         product={product}
                         layout="list"
-                        style={styles.productListCard}
+                        style={isLargeTablet ? styles.productListCardLarge : styles.productListCard}
                       />
                     ))}
                   </View>
@@ -728,7 +728,7 @@ export default function WishlistScreen() {
                           key={item.id}
                           product={item}
                           layout="grid"
-                          style={styles.recommendCard}
+                          style={{ width: productCardWidth }}
                         />
                       ))}
                     </ScrollView>
@@ -794,7 +794,7 @@ export default function WishlistScreen() {
                           key={p.id}
                           product={p}
                           layout="grid"
-                          style={styles.productGridCard}
+                          style={{ width: gridItemWidth as any }}
                         />
                       ))}
                     </View>
@@ -1075,10 +1075,22 @@ const styles = StyleSheet.create({
     elevation: 3,
     gap: 12,
   },
+  heroSummaryCardTablet: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 18,
+    gap: 20,
+  },
   heroSummaryTop: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
+    gap: 12,
+  },
+  heroSummaryTopTablet: {
+    flex: 1,
+    alignItems: 'center',
   },
   heroSummaryLabel: {
     fontSize: 9.5,
@@ -1133,6 +1145,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  heroActionsRowTablet: {
+    minWidth: 260,
+    flexShrink: 0,
+  },
   heroAddAllBtn: {
     flex: 1,
     borderRadius: 12,
@@ -1173,10 +1189,19 @@ const styles = StyleSheet.create({
   },
   productsList: {
     paddingHorizontal: theme.spacing.base,
-    gap: 12,
+  },
+  productsListLarge: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 14,
   },
   productListCard: {
     width: '100%',
+  },
+  productListCardLarge: {
+    width: '49%',
+    marginBottom: 0,
   },
   filterNoMatchBox: {
     alignItems: 'center',

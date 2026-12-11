@@ -766,16 +766,16 @@ export default function ProfileScreen() {
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeaderRow}>
               <View style={styles.sectionTitleRow}>
-                <Icon name="coffee" size={isTablet ? 20 : 16} color={theme.colors.primary} />
-                <Text style={[styles.sectionTitle, isTablet && { fontSize: 16.5 }]}>My Tea Taste Profile</Text>
+                <Icon name="coffee" size={16} color={theme.colors.primary} />
+                <Text style={styles.sectionTitle}>My Tea Taste Profile</Text>
               </View>
-              <View style={[styles.activeProfileBadge, isTablet && { paddingHorizontal: 10, paddingVertical: 4 }]}>
-                <Text style={[styles.activeProfileBadgeText, isTablet && { fontSize: 11 }]}>SAVED</Text>
+              <View style={styles.activeProfileBadge}>
+                <Text style={styles.activeProfileBadgeText}>SAVED</Text>
               </View>
             </View>
 
-            <View style={[styles.preferenceGroup, isTablet && { padding: 14 }]}>
-              <Text style={[styles.prefHeading, isTablet && { fontSize: 13.5, marginBottom: 10 }]}>Favorite Morning Cup</Text>
+            <View style={styles.preferenceGroup}>
+              <Text style={styles.prefHeading}>Favorite Morning Cup</Text>
               <View style={[styles.prefChipsRow, isTablet && styles.prefChipsRowTablet]}>
                 {PROFILE_FLAVOURS.map((f) => {
                   const isSelected =
@@ -791,11 +791,11 @@ export default function ProfileScreen() {
                         isSelected && styles.prefChipActive,
                       ]}
                     >
-                      <Text style={styles.prefChipEmoji}>{f.emoji}</Text>
+                      {f.emoji ? <Text style={styles.prefChipEmoji}>{f.emoji}</Text> : null}
                       <Text
+                        numberOfLines={1}
                         style={[
                           styles.prefChipText,
-                          isTablet && { fontSize: 13.5 },
                           isSelected && styles.prefChipTextActive,
                         ]}
                       >
@@ -1814,9 +1814,9 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 120,
     justifyContent: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 24,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 20,
   },
   prefChipActive: {
     backgroundColor: theme.colors.primary,

@@ -3,22 +3,73 @@ import { Platform } from 'react-native';
 class AsmrAudioController {
   private audioCtx: any = null;
   private isPlaying = false;
+  private currentType: 'nature' | 'boiling' | 'milk_pour' | 'pouring' | null = null;
   private gainNode: any = null;
   private noiseNode: any = null;
   private filterNode: any = null;
   private intervalId: any = null;
+  private stopTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  private teardownNodes(audioCtx: any, noiseNode: any, filterNode: any, gainNode: any) {
+    if (noiseNode) {
+      try {
+        noiseNode.stop();
+        noiseNode.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    if (filterNode) {
+      try {
+        filterNode.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    if (gainNode) {
+      try {
+        gainNode.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    if (audioCtx && audioCtx.state !== 'closed') {
+      try {
+        audioCtx.close();
+      } catch {
+        // Ignore
+      }
+    }
+  }
 
   public start(type: 'nature' | 'boiling' | 'milk_pour' | 'pouring') {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
 
+    if (
+      this.isPlaying &&
+      this.currentType === type &&
+      this.audioCtx &&
+      this.audioCtx.state !== 'closed'
+    ) {
+      if (this.audioCtx.state === 'suspended') {
+        try {
+          this.audioCtx.resume();
+        } catch {
+          // Ignore
+        }
+      }
+      return;
+    }
+
     try {
-      this.stop();
+      this.stop(true);
 
       const AudioContextClass =
         (window as any).AudioContext || (window as any).webkitAudioContext;
       if (!AudioContextClass) return;
 
       this.audioCtx = new AudioContextClass();
+      this.currentType = type;
       if (this.audioCtx.state === 'suspended') {
         this.audioCtx.resume();
       }
@@ -88,44 +139,56 @@ class AsmrAudioController {
       }
     } catch {
       // Audio autoplay policy or unavailable WebAudio
+      this.stop(true);
     }
   }
 
-  public stop() {
+  public stop(immediate = false) {
+    if (this.stopTimeoutId) {
+      clearTimeout(this.stopTimeoutId);
+      this.stopTimeoutId = null;
+    }
+
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
     }
 
-    if (this.gainNode && this.audioCtx) {
+    // Detach active nodes synchronously so a subsequent start() cannot leak or collide
+    const ctx = this.audioCtx;
+    const noise = this.noiseNode;
+    const filter = this.filterNode;
+    const gain = this.gainNode;
+
+    this.audioCtx = null;
+    this.noiseNode = null;
+    this.filterNode = null;
+    this.gainNode = null;
+    this.isPlaying = false;
+    this.currentType = null;
+
+    if (!ctx && !noise && !filter && !gain) {
+      return;
+    }
+
+    if (immediate) {
+      this.teardownNodes(ctx, noise, filter, gain);
+      return;
+    }
+
+    if (gain && ctx) {
       try {
-        this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, this.audioCtx.currentTime);
-        this.gainNode.gain.linearRampToValueAtTime(0.001, this.audioCtx.currentTime + 0.2);
+        gain.gain.setValueAtTime(gain.gain.value, ctx.currentTime);
+        gain.gain.linearRampToValueAtTime(0.001, ctx.currentTime + 0.18);
       } catch {
         // Ignore
       }
     }
 
-    setTimeout(() => {
-      if (this.noiseNode) {
-        try {
-          this.noiseNode.stop();
-          this.noiseNode.disconnect();
-        } catch {
-          // Ignore
-        }
-        this.noiseNode = null;
-      }
-      if (this.audioCtx && this.audioCtx.state !== 'closed') {
-        try {
-          this.audioCtx.close();
-        } catch {
-          // Ignore
-        }
-        this.audioCtx = null;
-      }
-      this.isPlaying = false;
-    }, 250);
+    this.stopTimeoutId = setTimeout(() => {
+      this.stopTimeoutId = null;
+      this.teardownNodes(ctx, noise, filter, gain);
+    }, 200);
   }
 
   public getIsPlaying(): boolean {

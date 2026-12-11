@@ -21,7 +21,9 @@ interface ChaiAsmrReelsRowProps {
 }
 
 export const ChaiAsmrReelsRow: React.FC<ChaiAsmrReelsRowProps> = ({ onSelectReel }) => {
-  const { isTablet } = useResponsive();
+  const { width: windowWidth, isTablet } = useResponsive();
+  const fallbackWidth = Platform.OS === 'web' ? Math.min(windowWidth, 1024) : windowWidth;
+  const [measuredWidth, setMeasuredWidth] = React.useState<number>(fallbackWidth);
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
@@ -52,11 +54,84 @@ export const ChaiAsmrReelsRow: React.FC<ChaiAsmrReelsRowProps> = ({ onSelectReel
     onSelectReel(reel);
   };
 
-  const cardWidth = isTablet ? 148 : 124;
-  const cardHeight = isTablet ? 218 : 188;
+  const activeWidth = measuredWidth > 0 ? measuredWidth : fallbackWidth;
+  const horizontalPadding = 16;
+  const cardGap = isTablet ? 14 : 12;
+  const totalGaps = cardGap * Math.max(0, CHAI_REELS.length - 1);
+  const availableWidth = Math.max(0, activeWidth - horizontalPadding * 2 - totalGaps);
+  const stretchedCardWidth =
+    CHAI_REELS.length > 0 ? Math.floor(availableWidth / CHAI_REELS.length) : 148;
+  const fillFullWidthOnBigScreen = isTablet && stretchedCardWidth >= 140;
+
+  const cardWidth = fillFullWidthOnBigScreen ? stretchedCardWidth : isTablet ? 168 : 124;
+  const cardHeight = fillFullWidthOnBigScreen
+    ? Math.round(Math.min(Math.max(cardWidth * 1.32, 220), 320))
+    : isTablet
+    ? 236
+    : 188;
+
+  const renderReelCard = (reel: ChaiReel, cardStyle: any) => (
+    <TouchableOpacity
+      key={reel.id}
+      activeOpacity={0.88}
+      onPress={() => handleCardPress(reel)}
+      style={[styles.storyCardContainer, cardStyle]}
+    >
+      <LinearGradient
+        colors={['#10B981', '#F59E0B', '#059669']}
+        style={styles.storyGradientBorder}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+      >
+        <View style={styles.storyCardInner}>
+          <Image
+            source={{ uri: getFullImageUrl(reel.posterUrl) }}
+            style={styles.storyPoster}
+            resizeMode="cover"
+          />
+          <LinearGradient
+            colors={['rgba(0,0,0,0.48)', 'transparent', 'rgba(0,0,0,0.85)']}
+            style={StyleSheet.absoluteFillObject}
+          />
+          <View style={styles.topPillRow}>
+            <View style={styles.durationPill}>
+              <Icon name="play" size={8} color="#FFFFFF" />
+              <Text style={styles.durationText}>{reel.durationLabel}</Text>
+            </View>
+          </View>
+          <View style={styles.centerPlayWrapper}>
+            <View
+              style={[
+                styles.centerPlayCircle,
+                isTablet && { width: 40, height: 40, borderRadius: 20 },
+              ]}
+            >
+              <Icon name="play" size={isTablet ? 17 : 14} color="#FFFFFF" />
+            </View>
+          </View>
+          <View style={[styles.bottomMeta, isTablet && { padding: 12 }]}>
+            <Text style={styles.storyTitle} numberOfLines={1}>
+              {reel.title}
+            </Text>
+            <Text style={styles.storyEstate} numberOfLines={1}>
+              {reel.flavorDetail}
+            </Text>
+          </View>
+        </View>
+      </LinearGradient>
+    </TouchableOpacity>
+  );
 
   return (
-    <View style={styles.sectionContainer}>
+    <View
+      style={styles.sectionContainer}
+      onLayout={(e) => {
+        const w = e.nativeEvent.layout.width;
+        if (w > 0 && Math.abs(w - measuredWidth) > 1) {
+          setMeasuredWidth(w);
+        }
+      }}
+    >
       {/* Section Header */}
       <View style={styles.headerRow}>
         <View style={styles.titleCol}>
@@ -77,73 +152,24 @@ export const ChaiAsmrReelsRow: React.FC<ChaiAsmrReelsRowProps> = ({ onSelectReel
 
         <View style={styles.headphonesChip}>
           <Icon name="headphones" size={13} color="#D97706" />
-          <Text style={styles.headphonesChipText}>Wear</Text>
+          <Text style={styles.headphonesChipText}>ASMR Audio</Text>
         </View>
       </View>
 
-      {/* Horizontal Story Reel Cards */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.scrollList}
-      >
-        {CHAI_REELS.map((reel) => (
-          <TouchableOpacity
-            key={reel.id}
-            activeOpacity={0.88}
-            onPress={() => handleCardPress(reel)}
-            style={[styles.storyCardContainer, { width: cardWidth, height: cardHeight }]}
-          >
-            {/* Animated Story Gradient Ring */}
-            <LinearGradient
-              colors={['#10B981', '#F59E0B', '#059669']}
-              style={styles.storyGradientBorder}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-            >
-              <View style={styles.storyCardInner}>
-                {/* Poster Background */}
-                <Image
-                  source={{ uri: getFullImageUrl(reel.posterUrl) }}
-                  style={styles.storyPoster}
-                  resizeMode="cover"
-                />
-
-                {/* Dark Contrast Vignette */}
-                <LinearGradient
-                  colors={['rgba(0,0,0,0.5)', 'transparent', 'rgba(0,0,0,0.85)']}
-                  style={StyleSheet.absoluteFillObject}
-                />
-
-                {/* Top Duration & Badge Pill */}
-                <View style={styles.topPillRow}>
-                  <View style={styles.durationPill}>
-                    <Icon name="play" size={8} color="#FFFFFF" />
-                    <Text style={styles.durationText}>{reel.durationLabel}</Text>
-                  </View>
-                </View>
-
-                {/* Center Floating Play Icon */}
-                <View style={styles.centerPlayWrapper}>
-                  <View style={styles.centerPlayCircle}>
-                    <Icon name="play" size={14} color="#FFFFFF" />
-                  </View>
-                </View>
-
-                {/* Bottom Title & Flavor Detail */}
-                <View style={styles.bottomMeta}>
-                  <Text style={styles.storyTitle} numberOfLines={1}>
-                    {reel.title}
-                  </Text>
-                  <Text style={styles.storyEstate} numberOfLines={1}>
-                    {reel.flavorDetail}
-                  </Text>
-                </View>
-              </View>
-            </LinearGradient>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+      {/* Story Reel Cards: Full-Width Grid on Tablet/Desktop, Horizontal Rail on Mobile */}
+      {fillFullWidthOnBigScreen ? (
+        <View style={[styles.fullWidthRow, { paddingHorizontal: horizontalPadding, gap: cardGap }]}>
+          {CHAI_REELS.map((reel) => renderReelCard(reel, { flex: 1, height: cardHeight }))}
+        </View>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.scrollList, { gap: cardGap }]}
+        >
+          {CHAI_REELS.map((reel) => renderReelCard(reel, { width: cardWidth, height: cardHeight }))}
+        </ScrollView>
+      )}
     </View>
   );
 };
@@ -196,18 +222,25 @@ const styles = StyleSheet.create({
   headphonesChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     backgroundColor: '#FEF3C7',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#FDE68A',
+    flexShrink: 0,
   },
   headphonesChipText: {
     color: '#B45309',
     fontSize: 11,
     fontWeight: '700',
+  },
+  fullWidthRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingVertical: 4,
+    width: '100%',
   },
   scrollList: {
     paddingHorizontal: 16,

@@ -1268,7 +1268,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F3F4F6',
     borderRadius: 12,
     paddingHorizontal: 12,
-    height: 38,
+    height: 42,
     gap: 8,
     borderWidth: 0,
     borderColor: 'transparent',
@@ -1281,7 +1281,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '400',
     color: theme.colors.textPrimary,
     paddingVertical: 0,

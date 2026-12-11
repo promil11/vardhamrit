@@ -1311,8 +1311,8 @@ export default function OrdersScreen() {
         {/* 3. SEARCH & FILTER TABS */}
         <View style={[styles.filterSection, isTablet && { paddingHorizontal: 24, paddingTop: 16 }]}>
           {/* Search input */}
-          <View style={[styles.searchBar, isTablet && { height: 46, paddingHorizontal: 16, borderRadius: 14 }]}>
-            <Icon name="search" size={isTablet ? 17 : 13} color="#9CA3AF" />
+          <View style={[styles.searchBar, isTablet && { height: 48, paddingHorizontal: 16, borderRadius: 14 }]}>
+            <Icon name="search" size={isTablet ? 18 : 15} color="#9CA3AF" />
             <TextInput
               style={styles.searchInput}
               placeholder="Search by Order ID or tea name..."
@@ -2119,7 +2119,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
     paddingHorizontal: 12,
-    height: 38,
+    height: 42,
     borderWidth: 0,
     borderColor: 'transparent',
     ...(Platform.OS === 'web'
@@ -2133,7 +2133,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '400',
     color: theme.colors.textPrimary,
     paddingVertical: 0,

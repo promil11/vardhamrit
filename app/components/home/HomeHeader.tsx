@@ -420,7 +420,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 14,
     color: theme.colors.textPrimary,
     fontWeight: '400',
     height: '100%',

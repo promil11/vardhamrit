@@ -936,33 +936,40 @@ export default function HomeScreen() {
 
               {/* 2. 4-Pillar Quick Trust Value Props */}
               <View style={styles.valuePropsSection}>
-                <View style={styles.valuePropsGrid}>
+                <View style={[styles.valuePropsGrid, isLargeTablet && { paddingHorizontal: 14, paddingVertical: 10 }]}>
                   {VALUE_PROPS.map((prop) => (
                     <View
                       key={prop.title}
                       style={[
                         styles.valuePropCard,
-                        isTablet && { width: '23.5%', paddingVertical: 8 },
+                        isLargeTablet && { width: '24%', paddingVertical: 6, gap: 10 },
                       ]}
                     >
-                      <View style={[styles.valuePropIconWrapper, { backgroundColor: prop.bg }]}>
-                        <Icon name={prop.icon} size={isTablet ? 18 : 15} color={prop.color} />
+                      <View
+                        style={[
+                          styles.valuePropIconWrapper,
+                          isTablet && { width: 36, height: 36, borderRadius: 18 },
+                          { backgroundColor: prop.bg },
+                        ]}
+                      >
+                        <Icon name={prop.icon} size={isTablet ? 17 : 15} color={prop.color} />
                       </View>
                       <View style={styles.valuePropTexts}>
                         <Text
                           style={[
                             styles.valuePropTitle,
-                            isTablet && { fontSize: scaleFont(12.5) },
+                            isTablet && { fontSize: 13.5, lineHeight: 18 },
                           ]}
+                          numberOfLines={1}
                         >
                           {prop.title}
                         </Text>
                         <Text
                           style={[
                             styles.valuePropDesc,
-                            isTablet && { fontSize: scaleFont(10.5) },
+                            isTablet && { fontSize: 11.5, lineHeight: 15 },
                           ]}
-                          numberOfLines={1}
+                          numberOfLines={isTablet ? 2 : 1}
                         >
                           {prop.desc}
                         </Text>
@@ -1557,6 +1564,7 @@ const styles = StyleSheet.create({
   },
   valuePropTexts: {
     flex: 1,
+    minWidth: 0,
   },
   valuePropTitle: {
     fontSize: 11,

@@ -848,7 +848,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 14,
     color: '#111827',
     fontWeight: '400',
     paddingVertical: 0,

@@ -90,6 +90,55 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const { isTablet, scale, productCardWidth, productImageHeight, scaleFont, scaleSize } =
     useResponsive();
 
+  const renderActionButtons = (inlineList = false) => (
+    <View
+      style={
+        inlineList
+          ? [styles.listTopRightControls, isTablet && styles.listTopRightControlsTablet]
+          : [styles.topRightControls, isTablet && styles.topRightControlsTablet]
+      }
+    >
+      <TouchableOpacity
+        activeOpacity={0.8}
+        onPress={toggleFavorite}
+        style={[
+          styles.favoriteButton,
+          isTablet && styles.favoriteButtonTablet,
+          inlineList && styles.listActionButtonBorder,
+        ]}
+        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+      >
+        <Icon
+          name="heart"
+          size={isTablet ? 20 : 18}
+          color={isFavorite ? '#DC2626' : '#6B7280'}
+          fill={isFavorite ? '#DC2626' : 'transparent'}
+        />
+      </TouchableOpacity>
+
+      {matchingReel ? (
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={(e) => {
+            e.stopPropagation();
+            setReelsModalVisible(true);
+          }}
+          style={[styles.videoPlayButton, isTablet && styles.videoPlayButtonTablet]}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          accessibilityLabel="Watch Chai Story Video"
+        >
+          <Icon
+            name="play"
+            size={isTablet ? 13 : 11}
+            color="#059669"
+            fill="#059669"
+            style={{ marginLeft: 1.5 }}
+          />
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+
   return (
     <>
       <TouchableOpacity
@@ -99,7 +148,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           styles.card,
           { width: isList ? '100%' : productCardWidth },
           isTablet && styles.cardTablet,
-          isList && styles.cardList,
+          isList && [styles.cardList, isTablet && styles.cardListTablet],
           style,
         ]}
       >
@@ -107,7 +156,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         <View
           style={[
             styles.imageContainer,
-            { height: isList ? (isTablet ? 130 : 108) : productImageHeight },
+            { height: isList ? (isTablet ? 138 : 116) : productImageHeight },
             isList && [styles.imageContainerList, isTablet && styles.imageContainerListTablet],
           ]}
         >
@@ -139,43 +188,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             </LinearGradient>
           ) : null}
 
-          {/* Top-Right: Quick Wishlist / Save Heart & ASMR Reel */}
-          <View style={[styles.topRightControls, isTablet && styles.topRightControlsTablet]}>
-            <TouchableOpacity
-              activeOpacity={0.8}
-              onPress={toggleFavorite}
-              style={[styles.favoriteButton, isTablet && styles.favoriteButtonTablet]}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Icon
-                name="heart"
-                size={isTablet ? 22 : 19}
-                color={isFavorite ? '#DC2626' : '#6B7280'}
-                fill={isFavorite ? '#DC2626' : 'transparent'}
-              />
-            </TouchableOpacity>
-
-            {matchingReel ? (
-              <TouchableOpacity
-                activeOpacity={0.85}
-                onPress={(e) => {
-                  e.stopPropagation();
-                  setReelsModalVisible(true);
-                }}
-                style={[styles.videoPlayButton, isTablet && styles.videoPlayButtonTablet]}
-                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                accessibilityLabel="Watch Chai Story Video"
-              >
-                <Icon
-                  name="play"
-                  size={isTablet ? 13 : 11}
-                  color="#059669"
-                  fill="#059669"
-                  style={{ marginLeft: 1.5 }}
-                />
-              </TouchableOpacity>
-            ) : null}
-          </View>
+          {/* Top-Right on Grid: Quick Wishlist / Save Heart & ASMR Reel */}
+          {!isList ? renderActionButtons(false) : null}
 
           {/* Bottom of Image: Status Micro-Ribbon */}
           {product.isBestSeller ? (
@@ -199,84 +213,96 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         <View
           style={[
             styles.detailsContainer,
-            isList && styles.detailsContainerList,
+            isList && [styles.detailsContainerList, isTablet && styles.detailsContainerListTablet],
           ]}
         >
-          {/* Product Name (Bold) */}
-          <Text
-            style={[
-              styles.name,
-              isList && styles.nameList,
-              isTablet && {
-                fontSize: isList ? 17 : 16,
-                lineHeight: isList ? 23 : 21,
-                minHeight: isList ? 0 : 42,
-              },
-            ]}
-            numberOfLines={2}
-          >
-            {product.name}
-          </Text>
-
-          {/* Tagline / Tasting Notes */}
-          {product.tagline ? (
-            <Text
-              style={[
-                styles.tagline,
-                isTablet && { fontSize: 13, lineHeight: 17 },
-              ]}
-              numberOfLines={1}
-            >
-              {product.tagline}
-            </Text>
-          ) : null}
-
-          {/* Rating & Reviews */}
-          <View style={styles.ratingRow}>
-            <View style={[styles.ratingPill, isTablet && styles.ratingPillTablet]}>
-              <Icon name="star" size={isTablet ? 13 : 9.5} color="#D97706" />
-              <Text style={[styles.ratingText, isTablet && { fontSize: 13 }]}>
-                {product.rating.toFixed(1)}
-              </Text>
-            </View>
-            <Text style={[styles.reviewCountText, isTablet && { fontSize: 12.5 }]}>
-              ({product.reviewCount})
-            </Text>
-          </View>
-
-          {/* Pack Size / Variant Selector Capsule */}
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={() => setVariantSheetVisible(true)}
-            style={[styles.variantCapsule, isTablet && styles.variantCapsuleTablet]}
-          >
-            <View>
+          {/* Header: Product Name + Tagline (+ Inline Heart & Video buttons in List view) */}
+          <View style={isList ? styles.listHeaderRow : undefined}>
+            <View style={isList ? styles.listTitleCol : undefined}>
               <Text
-                style={[styles.variantCapsuleText, isTablet && { fontSize: 14 }]}
+                style={[
+                  styles.name,
+                  isList && styles.nameList,
+                  isTablet && {
+                    fontSize: isList ? 16.5 : 16,
+                    lineHeight: isList ? 22 : 21,
+                    minHeight: isList ? 0 : 42,
+                  },
+                ]}
+                numberOfLines={2}
               >
-                {selectedVariant.label}
+                {product.name}
               </Text>
-            </View>
-            <View>
-              {product.variants.length > 1 ? (
-                <View style={styles.variantDropdownArrow}>
-                  <Text
-                    style={[styles.variantMultiCount, isTablet && { fontSize: 13.5 }]}
-                  >
-                    {product.variants.length} sizes
-                  </Text>
-                  <Icon
-                    name="chevron-down"
-                    size={isTablet ? 13 : 10}
-                    color={theme.colors.textSecondary}
-                  />
-                </View>
+
+              {product.tagline ? (
+                <Text
+                  style={[
+                    styles.tagline,
+                    isTablet && { fontSize: 12.5, lineHeight: 17 },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {product.tagline}
+                </Text>
               ) : null}
             </View>
-          </TouchableOpacity>
+
+            {isList ? renderActionButtons(true) : null}
+          </View>
+
+          {/* Rating & Pack Size Row (side-by-side on large list cards, stacked on compact/grid cards) */}
+          <View style={isList && isTablet ? styles.listMetaRow : undefined}>
+            {/* Rating & Reviews */}
+            <View style={[styles.ratingRow, isList && isTablet && { marginVertical: 0 }]}>
+              <View style={[styles.ratingPill, isTablet && styles.ratingPillTablet]}>
+                <Icon name="star" size={isTablet ? 13 : 9.5} color="#D97706" />
+                <Text style={[styles.ratingText, isTablet && { fontSize: 13 }]}>
+                  {product.rating.toFixed(1)}
+                </Text>
+              </View>
+              <Text style={[styles.reviewCountText, isTablet && { fontSize: 12.5 }]}>
+                ({product.reviewCount})
+              </Text>
+            </View>
+
+            {/* Pack Size / Variant Selector Capsule */}
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => setVariantSheetVisible(true)}
+              style={[
+                styles.variantCapsule,
+                isTablet && styles.variantCapsuleTablet,
+                isList && isTablet && styles.variantCapsuleListTablet,
+              ]}
+            >
+              <View>
+                <Text
+                  style={[styles.variantCapsuleText, isTablet && { fontSize: 13.5 }]}
+                >
+                  {selectedVariant.label}
+                </Text>
+              </View>
+              <View>
+                {product.variants.length > 1 ? (
+                  <View style={styles.variantDropdownArrow}>
+                    <Text
+                      style={[styles.variantMultiCount, isTablet && { fontSize: 13 }]}
+                    >
+                      {product.variants.length} sizes
+                    </Text>
+                    <Icon
+                      name="chevron-down"
+                      size={isTablet ? 13 : 10}
+                      color={theme.colors.textSecondary}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            </TouchableOpacity>
+          </View>
 
           {/* Price & Add to Cart Footer */}
-          <View style={styles.footerRow}>
+          <View style={[styles.footerRow, isList && isTablet && styles.footerRowListTablet]}>
             <View style={styles.priceColumn}>
               <View style={styles.priceRow}>
                 <Text style={[styles.sellingPrice, isTablet && { fontSize: 20 }]}>
@@ -421,9 +447,13 @@ const styles = StyleSheet.create({
   cardList: {
     width: '100%',
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'stretch',
     padding: 10,
     marginBottom: 12,
+  },
+  cardListTablet: {
+    padding: 14,
+    borderRadius: 20,
   },
   imageContainer: {
     width: '100%',
@@ -436,15 +466,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   imageContainerList: {
-    width: 108,
-    height: 108,
+    width: 112,
+    height: 116,
     borderRadius: 14,
     marginRight: 12,
   },
   imageContainerListTablet: {
-    width: 130,
-    height: 130,
-    borderRadius: 18,
+    width: 132,
+    height: 138,
+    borderRadius: 16,
     marginRight: 16,
   },
   image: {
@@ -492,6 +522,29 @@ const styles = StyleSheet.create({
     top: 8,
     right: 8,
     gap: 6,
+  },
+  listHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  listTitleCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  listTopRightControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  listTopRightControlsTablet: {
+    gap: 8,
+  },
+  listActionButtonBorder: {
+    borderWidth: 1,
+    borderColor: 'rgba(0, 0, 0, 0.08)',
   },
   favoriteButton: {
     width: 26,
@@ -579,8 +632,20 @@ const styles = StyleSheet.create({
   detailsContainerList: {
     marginTop: 0,
     flex: 1,
+    minWidth: 0,
     justifyContent: 'space-between',
-    minHeight: 108,
+    minHeight: 116,
+  },
+  detailsContainerListTablet: {
+    minHeight: 138,
+    paddingVertical: 1,
+  },
+  listMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginVertical: 4,
   },
   variantCapsule: {
     flexDirection: 'row',
@@ -600,6 +665,13 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 8,
     marginBottom: 8,
+  },
+  variantCapsuleListTablet: {
+    marginBottom: 0,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    minWidth: 150,
+    maxWidth: 220,
   },
   variantCapsuleText: {
     fontSize: 12,
@@ -672,6 +744,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 4,
     paddingTop: 4,
+  },
+  footerRowListTablet: {
+    marginTop: 4,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(0, 0, 0, 0.05)',
   },
   priceColumn: {
     justifyContent: 'center',

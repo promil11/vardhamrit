@@ -75,21 +75,34 @@ export const ChaiReelsViewerModal: React.FC<ChaiReelsViewerModalProps> = ({
     }
   }, [visible, initialReelId]);
 
+  const stopMediaPlayback = (immediateAudioStop = true) => {
+    asmrAudio.stop(immediateAudioStop);
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause?.();
+        videoRef.current.muted = true;
+        videoRef.current.defaultMuted = true;
+        videoRef.current.volume = 0;
+        videoRef.current.currentTime = 0;
+      } catch { }
+    }
+  };
+
   // Clean up and reset audio/video whenever modal is closed
   useEffect(() => {
     if (!visible) {
       setIsMuted(true);
       setIsPaused(false);
-      asmrAudio.stop();
-      if (videoRef.current) {
-        try {
-          videoRef.current.pause?.();
-          videoRef.current.currentTime = 0;
-          videoRef.current.muted = true;
-        } catch { }
-      }
+      stopMediaPlayback(true);
     }
   }, [visible]);
+
+  // Ensure audio and video always stop if component unmounts
+  useEffect(() => {
+    return () => {
+      stopMediaPlayback(true);
+    };
+  }, []);
 
   const currentReel = CHAI_REELS[currentIndex] || CHAI_REELS[0];
 
@@ -140,11 +153,8 @@ export const ChaiReelsViewerModal: React.FC<ChaiReelsViewerModalProps> = ({
     if (visible && !isMuted && !isPaused) {
       asmrAudio.start(currentReel.asmrType);
     } else {
-      asmrAudio.stop();
+      asmrAudio.stop(!visible);
     }
-    return () => {
-      asmrAudio.stop();
-    };
   }, [visible, currentIndex, isMuted, isPaused, currentReel.asmrType]);
 
   // Robust mobile video autoplay & playback synchronization
@@ -153,24 +163,30 @@ export const ChaiReelsViewerModal: React.FC<ChaiReelsViewerModalProps> = ({
       try {
         videoRef.current.muted = isMuted;
         videoRef.current.defaultMuted = isMuted;
+        videoRef.current.volume = isMuted ? 0 : 1;
         videoRef.current.playsInline = true;
         videoRef.current.setAttribute?.('playsinline', 'true');
         videoRef.current.setAttribute?.('webkit-playsinline', 'true');
 
-        const playPromise = videoRef.current.play?.();
-        if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch((err: any) => {
-            // Autoplay with sound restricted by mobile browser policy; retry muted & synchronize state
-            if (videoRef.current) {
-              videoRef.current.muted = true;
-              videoRef.current.play?.().catch(() => { });
-            }
-            setIsMuted(true);
-          });
+        if (!isPaused) {
+          const playPromise = videoRef.current.play?.();
+          if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch((err: any) => {
+              // Autoplay with sound restricted by mobile browser policy; retry muted & synchronize state
+              if (videoRef.current) {
+                videoRef.current.muted = true;
+                videoRef.current.volume = 0;
+                videoRef.current.play?.().catch(() => { });
+              }
+              setIsMuted(true);
+            });
+          }
+        } else {
+          videoRef.current.pause?.();
         }
       } catch { }
     }
-  }, [visible, currentIndex, isMuted]);
+  }, [visible, currentIndex, isMuted, isPaused]);
 
   // Handle 10-second reel progress animation (loops current flavour only, without sequence skipping)
   useEffect(() => {
@@ -208,6 +224,7 @@ export const ChaiReelsViewerModal: React.FC<ChaiReelsViewerModalProps> = ({
   }, [visible, currentIndex, isPaused]);
 
   const toggleMute = () => {
+    if (!visible) return;
     if (Platform.OS !== 'web') {
       try {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -219,12 +236,15 @@ export const ChaiReelsViewerModal: React.FC<ChaiReelsViewerModalProps> = ({
     if (videoRef.current) {
       try {
         videoRef.current.muted = nextMuted;
-        if (!nextMuted) {
+        videoRef.current.defaultMuted = nextMuted;
+        videoRef.current.volume = nextMuted ? 0 : 1;
+        if (!nextMuted && !isPaused) {
           const playPromise = videoRef.current.play?.();
           if (playPromise && typeof playPromise.catch === 'function') {
             playPromise.catch(() => {
               if (videoRef.current) {
                 videoRef.current.muted = true;
+                videoRef.current.volume = 0;
               }
               setIsMuted(true);
             });
@@ -236,21 +256,14 @@ export const ChaiReelsViewerModal: React.FC<ChaiReelsViewerModalProps> = ({
     if (!nextMuted && !isPaused) {
       asmrAudio.start(currentReel.asmrType);
     } else {
-      asmrAudio.stop();
+      asmrAudio.stop(false);
     }
   };
 
   const handleClose = () => {
     setIsMuted(true);
     setIsPaused(false);
-    asmrAudio.stop();
-    if (videoRef.current) {
-      try {
-        videoRef.current.pause?.();
-        videoRef.current.currentTime = 0;
-        videoRef.current.muted = true;
-      } catch { }
-    }
+    stopMediaPlayback(true);
     onClose();
   };
 
@@ -369,7 +382,7 @@ export const ChaiReelsViewerModal: React.FC<ChaiReelsViewerModalProps> = ({
           ]}
         >
           {/* Background Video Player / Fallback Poster */}
-          {Platform.OS === 'web' ? (
+          {Platform.OS === 'web' && visible ? (
             <div
               style={{
                 position: 'absolute',

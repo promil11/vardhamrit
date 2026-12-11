@@ -6,7 +6,6 @@ import {
   Image,
   TouchableOpacity,
   StyleSheet,
-  Dimensions,
   FlatList,
   Platform,
   ActivityIndicator,
@@ -40,8 +39,6 @@ import { useResponsive } from '../../utils/responsive';
 import { LinearGradient } from 'expo-linear-gradient';
 import { CHAI_REELS, getReelForProduct } from '../../constants/chaiReels';
 import { ChaiReelsViewerModal } from '../../components/common/ChaiReelsViewerModal';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 const parseVariantLabel = (rawLabel: string) => {
   if (!rawLabel) return { size: 'Pack', tag: null };
@@ -86,7 +83,11 @@ const getUnitPrice = (v: any, rawSize: string): string | null => {
 export default function ProductDetailScreen() {
   const { id, from } = useLocalSearchParams<{ id: string; from?: string }>();
   const router = useRouter();
-  const { isTablet } = useResponsive();
+  const { width: windowWidth, isTablet, isLargeTablet } = useResponsive();
+  const fallbackCarouselWidth = Platform.OS === 'web' ? Math.min(windowWidth, 1024) : windowWidth;
+  const [measuredCarouselWidth, setMeasuredCarouselWidth] = useState<number>(fallbackCarouselWidth);
+  const activeCarouselWidth = measuredCarouselWidth > 0 ? measuredCarouselWidth : fallbackCarouselWidth;
+  const carouselHeight = isLargeTablet ? 420 : isTablet ? 380 : 330;
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -295,7 +296,7 @@ export default function ProductDetailScreen() {
   };
 
   const handleScroll = (event: any) => {
-    const slide = Math.round(event.nativeEvent.contentOffset.x / SCREEN_WIDTH);
+    const slide = Math.round(event.nativeEvent.contentOffset.x / Math.max(1, activeCarouselWidth));
     setActiveImageIndex(slide);
   };
 
@@ -404,16 +405,30 @@ export default function ProductDetailScreen() {
           onScroll={handleVerticalScroll}
         >
           {/* 1. Full-Width Image Carousel */}
-          <View style={styles.carouselContainer}>
+          <View
+            style={[styles.carouselContainer, { height: carouselHeight }]}
+            onLayout={(e) => {
+              const w = e.nativeEvent.layout.width;
+              if (w > 0 && Math.abs(w - measuredCarouselWidth) > 1) {
+                setMeasuredCarouselWidth(w);
+              }
+            }}
+          >
             <FlatList
               data={images}
               keyExtractor={(_, index) => String(index)}
               horizontal
               pagingEnabled
               showsHorizontalScrollIndicator={false}
+              style={{ width: '100%', height: carouselHeight }}
+              getItemLayout={(_, index) => ({
+                length: activeCarouselWidth,
+                offset: activeCarouselWidth * index,
+                index,
+              })}
               onMomentumScrollEnd={handleScroll}
               renderItem={({ item }) => (
-                <View style={styles.imageSlide}>
+                <View style={[styles.imageSlide, { width: activeCarouselWidth, height: carouselHeight }]}>
                   <Image
                     source={{ uri: getFullImageUrl(item) }}
                     style={styles.carouselImage}
@@ -1261,14 +1276,17 @@ const styles = StyleSheet.create({
     paddingBottom: 120,
   },
   carouselContainer: {
-    width: SCREEN_WIDTH,
+    width: '100%',
     height: 330,
     backgroundColor: '#FAF8F5',
     position: 'relative',
+    overflow: 'hidden',
   },
   imageSlide: {
-    width: SCREEN_WIDTH,
+    width: '100%',
     height: 330,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   carouselImage: {
     width: '100%',

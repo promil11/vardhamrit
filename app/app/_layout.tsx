@@ -130,7 +130,7 @@ function NavigationGate() {
 }
 
 const RESPONSIVE_ENGINE_CSS = `
-/* 100% PREVENT AUTO-ZOOM & ENFORCE 12PX REGULAR FONT STYLE ACROSS ALL TEXT FIELDS */
+/* 100% PREVENT AUTO-ZOOM & ENSURE READABLE RESPONSIVE FONT SIZE ACROSS ALL TEXT FIELDS */
   input,
   textarea,
   select,
@@ -144,7 +144,7 @@ const RESPONSIVE_ENGINE_CSS = `
   input[type="tel"],
   input[type="password"],
   input[type="search"] {
-    font-size: 12px !important;
+    font-size: 16px !important;
     font-weight: 400 !important;
     touch-action: manipulation !important;
   }
@@ -159,7 +159,7 @@ const RESPONSIVE_ENGINE_CSS = `
     overscroll-behavior-y: contain !important;
   }
 
-  /* Universal Text Field Placeholder Size & Font Design (12px, non-bold) */
+  /* Universal Text Field Placeholder Size & Font Design */
   input::placeholder,
   textarea::placeholder,
   .css-textinput-11aywtz::placeholder,
@@ -172,7 +172,7 @@ const RESPONSIVE_ENGINE_CSS = `
   textarea::-moz-placeholder,
   input:-ms-input-placeholder,
   textarea:-ms-input-placeholder {
-    font-size: 12px !important;
+    font-size: inherit !important;
     font-weight: 400 !important;
     color: #9CA3AF !important;
     opacity: 1 !important;
@@ -195,11 +195,25 @@ const RESPONSIVE_ENGINE_CSS = `
     .css-146c3p1 {
       font-size: 17.5px !important;
     }
+    input,
+    textarea,
+    select,
+    .css-textinput-11aywtz,
+    .css-11aywtz {
+      font-size: 16px !important;
+    }
   }
   @media (min-width: 840px) {
     .css-text-146c3p1,
     .css-146c3p1 {
       font-size: 19px !important;
+    }
+    input,
+    textarea,
+    select,
+    .css-textinput-11aywtz,
+    .css-11aywtz {
+      font-size: 17.5px !important;
     }
   }
 
